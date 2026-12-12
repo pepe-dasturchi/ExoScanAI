@@ -1,0 +1,56 @@
+{
+  "logistic_regression": {
+    "coef": 0.964734,
+    "intercept": -0.556928,
+    "calibrated_threshold": 0.3322,
+    "raw_test_calibration": {
+      "brier_score": 0.1494,
+      "ece": 0.0793,
+      "log_loss": 0.4505
+    },
+    "platt_test_calibration": {
+      "brier_score": 0.1444,
+      "ece": 0.0638,
+      "log_loss": 0.4333
+    },
+    "platt_test_f1": 0.7532,
+    "platt_test_precision": 0.6277,
+    "platt_test_recall": 0.9415
+  },
+  "random_forest": {
+    "coef": 1.132944,
+    "intercept": -0.300698,
+    "calibrated_threshold": 0.3331,
+    "raw_test_calibration": {
+      "brier_score": 0.0606,
+      "ece": 0.0302,
+      "log_loss": 0.2091
+    },
+    "platt_test_calibration": {
+      "brier_score": 0.0598,
+      "ece": 0.0221,
+      "log_loss": 0.2029
+    },
+    "platt_test_f1": 0.8942,
+    "platt_test_precision": 0.8454,
+    "platt_test_recall": 0.9491
+  },
+  "xgboost": {
+    "coef": 0.984719,
+    "intercept": -0.349747,
+    "calibrated_threshold": 0.3628,
+    "raw_test_calibration": {
+      "brier_score": 0.0541,
+      "ece": 0.0236,
+      "log_loss": 0.1829
+    },
+    "platt_test_calibration": {
+      "brier_score": 0.053,
+      "ece": 0.0173,
+      "log_loss": 0.1787
+    },
+    "platt_test_f1": 0.9042,
+    "platt_test_precision": 0.8603,
+    "platt_test_recall": 0.9528
+  }
+}

@@ -1,0 +1,67 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Generated Astronomical Datasets & Cache (never commit raw or processed data)
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+*.fits
+*.fits.gz
+*.fit
+*.tar
+*.tar.gz
+*.hdf5
+*.h5
+*.parquet
+*.feather
+
+# ML Model Weights & Artifacts (never commit trained weights)
+ml/models/*.pt
+ml/models/*.pth
+ml/models/*.onnx
+ml/models/*.pkl
+ml/models/*.joblib
+ml/models/*.xgb
+ml/models/*.ubj
+ml/models/artifacts/*
+!ml/models/artifacts/latest/
+ml/experiments/runs/
+ml/experiments/checkpoints/
+data/ml/
+
+# Editors & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,8 @@
+{
+  "name": "Remix EXO-SCAN",
+  "description": "Astronomical data acquisition and Kepler light-curve workbench powered by official NASA MAST and Exoplanet Archive datasets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

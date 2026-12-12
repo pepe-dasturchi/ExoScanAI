@@ -1,0 +1,49 @@
+# EXO-SCAN Master Experiment Configuration (Single Source of Truth)
+experiment_name: kepler_transit_research_baseline
+seed: 42
+
+data:
+  mission: Kepler
+  cadence: long
+  flux_column: PDCSAP_FLUX
+  quality_mask: true
+  limit_per_class: null
+  max_lc_stars_per_class: 75
+  max_quarters_per_star: 2
+  view_length: 64
+  tess_eval_stars_per_class: 12
+  split_ratios:
+    train: 0.65
+    val: 0.15
+    test: 0.20
+
+models:
+  logistic_regression:
+    c_grid: [0.1, 1.0, 5.0]
+    max_iter: 1000
+  random_forest:
+    n_estimators: 200
+    depth_grid: [6, 10, 14]
+    min_samples_leaf: 3
+  xgboost:
+    n_estimators: 300
+    lr_grid: [0.03, 0.05]
+    depth_grid: [4, 6]
+    reg_lambda: 1.5
+    min_child_weight: 1.0
+    subsample: 0.85
+    colsample_bytree: 0.85
+  pytorch_cnn1d:
+    c1: 16
+    c2: 32
+    kernel_size: 5
+    epochs: 45
+    batch_size: 32
+    lr_grid: [0.001, 0.003]
+    l2_reg: 0.0005
+    dropout: 0.2
+
+evaluation:
+  primary_metric: average_precision
+  calibration_bins: 15
+  bootstrap_samples: 500

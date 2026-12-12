@@ -1,0 +1,44 @@
+[
+  {
+    "identifier": "Kepler-10",
+    "kic_id": 11904151,
+    "koi": "K00072",
+    "mission": "Kepler",
+    "notes": "Confirmed rocky super-Earth host (Kepler-10 b & c); high-SNR Kepler long-cadence light curves."
+  },
+  {
+    "identifier": "Kepler-22",
+    "kic_id": 10593626,
+    "koi": "K00087",
+    "mission": "Kepler",
+    "notes": "First confirmed habitable-zone Kepler planet around a Sun-like star (Kepler-22 b)."
+  },
+  {
+    "identifier": "Kepler-186",
+    "kic_id": 8120608,
+    "koi": "K00571",
+    "mission": "Kepler",
+    "notes": "M-dwarf multi-planet system including Earth-sized Kepler-186 f."
+  },
+  {
+    "identifier": "Kepler-62",
+    "kic_id": 9002278,
+    "koi": "K00701",
+    "mission": "Kepler",
+    "notes": "Five-planet K-dwarf system with two habitable-zone super-Earths (62 e and 62 f)."
+  },
+  {
+    "identifier": "KIC 11446443",
+    "kic_id": 11446443,
+    "koi": "K00001",
+    "mission": "Kepler",
+    "notes": "TrES-2 b (Kepler-1 b); deep hot-Jupiter transit ideal for pipeline validation."
+  },
+  {
+    "identifier": "KIC 10666592",
+    "kic_id": 10666592,
+    "koi": "K00002",
+    "mission": "Kepler",
+    "notes": "HAT-P-7 b (Kepler-2 b); benchmark Kepler target with secondary eclipse."
+  }
+]

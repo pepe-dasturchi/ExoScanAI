@@ -1,0 +1,5 @@
+# Keep shell scripts LF so the Windows path fixes stay intact on checkout.
+*.sh text eol=lf
+
+# PowerShell scripts keep the platform default.
+*.ps1 text eol=crlf

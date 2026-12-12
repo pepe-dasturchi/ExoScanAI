@@ -1,0 +1,133 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --exo-bg: #fafafa;
+  --exo-surface: #ffffff;
+  --exo-surface-subtle: #f4f4f5;
+  --exo-plot-bg: #ffffff;
+  --exo-border: #d4d4d8;
+  --exo-border-subtle: #e4e4e7;
+  --exo-text: #09090b;
+  --exo-text-secondary: #3f3f46;
+  --exo-text-muted: #71717a;
+  --exo-accent: #000000;
+  --exo-accent-hover: #27272a;
+  --exo-accent-fg: #ffffff;
+  --exo-accent-soft: rgba(0, 0, 0, 0.055);
+  --exo-amber: #b45309;
+  --exo-amber-soft: rgba(180, 83, 9, 0.08);
+  --exo-emerald: #047857;
+  --exo-emerald-soft: rgba(4, 120, 87, 0.08);
+  --exo-rose: #be123c;
+  --exo-rose-soft: rgba(190, 18, 60, 0.08);
+  --exo-header-bg: rgba(255, 255, 255, 0.94);
+  --exo-sidebar-bg: rgba(244, 244, 245, 0.9);
+}
+
+.dark {
+  color-scheme: dark;
+  --exo-bg: #000000;
+  --exo-surface: #0a0a0a;
+  --exo-surface-subtle: #121212;
+  --exo-plot-bg: #050505;
+  --exo-border: #262626;
+  --exo-border-subtle: #1a1a1a;
+  --exo-text: #fafafa;
+  --exo-text-secondary: #a1a1aa;
+  --exo-text-muted: #71717a;
+  --exo-accent: #ffffff;
+  --exo-accent-hover: #e4e4e7;
+  --exo-accent-fg: #000000;
+  --exo-accent-soft: rgba(255, 255, 255, 0.08);
+  --exo-amber: #f59e0b;
+  --exo-amber-soft: rgba(245, 158, 11, 0.09);
+  --exo-emerald: #34d399;
+  --exo-emerald-soft: rgba(52, 211, 153, 0.1);
+  --exo-rose: #fb7185;
+  --exo-rose-soft: rgba(251, 113, 133, 0.1);
+  --exo-header-bg: rgba(0, 0, 0, 0.94);
+  --exo-sidebar-bg: rgba(10, 10, 10, 0.9);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--exo-bg);
+    color: var(--exo-text);
+  }
+
+  body {
+    background-color: var(--exo-bg);
+    color: var(--exo-text);
+    font-family: 'IBM Plex Sans', system-ui, sans-serif;
+    letter-spacing: 0.005em;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--exo-accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: 'Chakra Petch', system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.observatory-canvas {
+  background-color: var(--exo-bg);
+  background-image:
+    radial-gradient(circle at 18% 12%, var(--exo-accent-soft), transparent 36%),
+    radial-gradient(circle at 84% 22%, var(--exo-amber-soft), transparent 32%);
+}
+
+.dark .observatory-canvas {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.03), transparent 36%),
+    radial-gradient(circle at 84% 22%, rgba(245, 158, 11, 0.025), transparent 32%),
+    radial-gradient(1px 1px at 14% 24%, rgba(255, 255, 255, 0.25) 0, transparent 100%),
+    radial-gradient(1px 1px at 37% 68%, rgba(255, 255, 255, 0.18) 0, transparent 100%),
+    radial-gradient(1.5px 1.5px at 62% 18%, rgba(212, 212, 216, 0.22) 0, transparent 100%),
+    radial-gradient(1px 1px at 78% 54%, rgba(255, 255, 255, 0.2) 0, transparent 100%);
+  background-size: 100% 100%, 100% 100%, 420px 420px, 520px 520px, 600px 600px, 480px 480px;
+}
+
+.observatory-panel {
+  background-color: var(--exo-surface);
+  border: 1px solid var(--exo-border);
+}
+
+.observatory-panel-subtle {
+  background-color: var(--exo-surface-subtle);
+  border: 1px solid var(--exo-border-subtle);
+}
+
+.exo-input {
+  background-color: var(--exo-plot-bg);
+  border: 1px solid var(--exo-border);
+  color: var(--exo-text);
+}
+
+.exo-input::placeholder {
+  color: var(--exo-text-muted);
+}
+
+.exo-input:focus {
+  border-color: var(--exo-accent);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
