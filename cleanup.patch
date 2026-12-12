@@ -1,0 +1,1059 @@
+diff --git a/.env.example b/.env.example
+deleted file mode 100644
+index 7a550fe..0000000
+--- a/.env.example
++++ /dev/null
+@@ -1,9 +0,0 @@
+-# GEMINI_API_KEY: Required for Gemini AI API calls.
+-# AI Studio automatically injects this at runtime from user secrets.
+-# Users configure this via the Secrets panel in the AI Studio UI.
+-GEMINI_API_KEY="MY_GEMINI_API_KEY"
+-
+-# APP_URL: The URL where this applet is hosted.
+-# AI Studio automatically injects this at runtime with the Cloud Run service URL.
+-# Used for self-referential links, OAuth callbacks, and API endpoints.
+-APP_URL="MY_APP_URL"
+diff --git a/FINAL_DISCREPANCY_AUDIT.md b/FINAL_DISCREPANCY_AUDIT.md
+deleted file mode 100644
+index f73253f..0000000
+--- a/FINAL_DISCREPANCY_AUDIT.md
++++ /dev/null
+@@ -1,126 +0,0 @@
+-# EXO-SCAN — Final Discrepancy Resolution Audit
+-
+-**Audit Date**: 2026-12-11  
+-**Audit Scope**: Independent resolution of three scientific discrepancies flagged in prior reporting (`TOI-700` blind BLS period, CNN vs. BLS comparison fairness, and evaluation population generalization limits) without modifying ML model code, retraining weights, or altering existing benchmark metrics.  
+-**Reference Experiment**: `run_20261211T163019Z_s42` (Seed `42`, Config `exo-scan/ml/experiments/baseline_config.yaml`, aliased to `exo-scan/ml/experiments/runs/latest/`).
+-
+----
+-
+-## Executive Summary & Classifications
+-
+-| Issue | Audited Claim | Audit Classification | Core Finding |
+-| :--- | :--- | :---: | :--- |
+-| **1. TOI-700 BLS Period Discrepancy** | *"Period: 13.183676 days (matches confirmed multi-planet system TOI-700)"* (`INDEPENDENT_SCIENTIFIC_AUDIT.md`, L289) | **INCORRECT** | Confirmed TOI-700 planets (`b=9.977d`, `c=16.051d`, `e=27.810d`, `d=37.423d`) do **not** include `13.183676 d`. Only one `TOI-700 c` transit (`BTJD 1340.0907`) falls in Sector 1, and EXO-SCAN's single-sector ceiling (`span * 0.48 = 13.3826 d`) forces BLS to pair that single genuine transit with a noise dip at `BTJD 1326.9080`. Combining Sectors 1, 3, and 4 immediately recovers `TOI-700 c` at `16.0497 d` while power near `13.18 d` vanishes to noise. |
+-| **2. Fair CNN vs. BLS Model Comparison** | *"On the exact same 32 test curves, tabular BLS XGBoost achieves PR-AUC 0.9496"* (`INDEPENDENT_SCIENTIFIC_AUDIT.md`, L21) | **PARTIALLY VERIFIED / MISATTRIBUTED** | `PR-AUC = 0.9496` actually belongs to `xgboost_cohort` (trained cleanly on the 109 star-disjoint CNN training curves, NOT full-track `bls_xgboost`). Evaluating full-track `bls_xgboost` (4,785 training KOIs) on those 32 CNN test curves is **severely contaminated**: **21 of the 30 unique CNN test stars** (23 of 32 KOIs) reside in `tabular_track`'s Train/Validation partitions (`14` stars/`15` KOIs in Train, `7` stars/`8` KOIs in Val), inflating `bls_xgboost` to `PR-AUC = 1.0000`. |
+-| **3. Evaluation Population & Generalization** | Generalization of binary supervised evaluation (`7,328` KOIs) to blind exoplanet transit surveys | **VERIFIED WITH CRITICAL BOUNDARIES** | Live NASA TAP `cumulative` holds `9,564` KOIs (`2,748 CONFIRMED`, `4,839 FALSE POSITIVE`, `1,977 CANDIDATE` — correcting the prior report's `2,284` figure). Models exclude all `1,977` unvetted `CANDIDATE`s and evaluate on a `37.47%` positive binary split (`2,746` vs `4,582`), which differs sharply from blind photometric discovery base rates (`<1–5%`) and reflects vetted catalog selection effects. |
+-
+----
+-
+-## Issue 1: TOI-700 (`TIC 150428135`) Blind BLS Period Discrepancy (`13.183676 d`)
+-
+-### 1.1 Confirmed Ephemerides from NASA Exoplanet Archive
+-
+-Querying live NASA Exoplanet Archive TAP (`pscomppars` and `toi`) on `2026-12-11` establishes four confirmed planets around `TOI-700` (`TIC 150428135`):
+-
+-| Planet / TOI | Confirmed Period (`pscomppars`, d) | TOI Table Period (`toi`, d) | Transit Midpoint (`BTJD`) | Transit Depth (`ppm`) | Duration (`hr`) |
+-| :--- | :---: | :---: | :---: | :---: | :---: |
+-| **TOI-700 b** (`TOI 700.03`) | `9.97722` | `9.977273` | `1331.349645` | `459.9` | `2.258` |
+-| **TOI-700 c** (`TOI 700.01`) | `16.051104` | `16.051106` | `2303.157062` | `2768.5` | `1.397` |
+-| **TOI-700 e** (`TOI 700.04`) | `27.810124` | `27.809690` | `1352.999520` | `406.8` | `2.956` |
+-| **TOI-700 d** (`TOI 700.02`) | `37.423457` | `37.423684` | `1330.486155` | `737.6` | `3.365` |
+-
+-- **Does `13.183676 d` match any confirmed TOI-700 planet?** **No.** The closest confirmed periods differ by `3.21 d` (`TOI-700 b`) and `2.87 d` (`TOI-700 c`).
+-- **Is `13.183676 d` an integer harmonic or sub-harmonic?** **No.** Exact half-periods and third-periods are `P_b / 2 = 4.9886 d`, `P_c / 2 = 8.0256 d`, `P_e / 2 = 13.9051 d`, and `P_d / 3 = 12.4746 d` — none match `13.1837 d`.
+-
+-### 1.2 Root Cause Analysis in Original Sector 1 FITS (`tess2018206045859-s0001-0000000150428135-0120-s_lc.fits`)
+-
+-Re-running EXO-SCAN's `PhotometricPreprocessor` (`Astropy BoxLeastSquares`) on the original MAST Sector 1 2-minute SPOC FITS file reproduces `13.183676 d` (`epoch_bjd = 1326.907995 BTJD`, `depth = 650.91 ppm`, `duration = 1.224 hr`, `SNR = 5.37`) and reveals three compounding mechanisms:
+-
+-1. **Search-Ceiling Truncation Below `TOI-700 c` (`16.051 d`)**:  
+-   Sector 1 spans `27.8805 days` (`BTJD 1325.2955` to `1353.1760`, `20,076` FITS rows, `19,261` finite raw flux cadences -> `18,279` clean retained cadences; note the prior report's `2,752 -> 2,612` figure was factually inaccurate). In `exo-scan/backend/app/preprocessing/operations.py:713`, BLS hard-caps its search grid at `hi_p = min(max_period, span * 0.48) = 13.38263 d` across `480` linearly spaced periods `[0.40000, 13.38263] d`. Consequently, `TOI-700 c` (`16.0511 d`) lies **outside** the searchable period domain.
+-2. **Single-Transit Aliasing & Noise Pairing**:  
+-   Checking the confirmed ephemerides inside Sector 1 (`[1325.2955, 1353.1760]`):
+-   - Deepest planet **TOI-700 c (`2,768.5 ppm`)** produces **exactly one transit** in Sector 1 at `BTJD 1340.0907` (`min_flux = 0.99382`), immediately following the `1.135 d` Sector 1 data downlink gap (`1338.5205–1339.6552 BTJD`).
+-   - Shallow `~460–740 ppm` transits (`b`, `d`, `e`) fall near single-quarter 2-min white-noise scatter.
+-   - Constrained below `13.38263 d`, periodic BLS locks onto the single genuine `TOI-700 c` transit at `1340.0907 BTJD` and pairs it at separation `13.1837 d` with a minor random/continuum fluctuation at `1326.9080 BTJD` (`min_flux = 0.99648`, where **no** known TOI-700 transit occurs). Averaging the real `~2,769 ppm` dip with a noise floor yields the spurious `650.9 ppm` depth.
+-3. **Weak & Non-Distinctive Periodogram Peak**:  
+-   EXO-SCAN's Sector 1 spectrum shows near-flat power across competing noise/alias peaks (`13.193 d: 0.00009`, `7.718 d: 0.00008`, `8.233 d: 0.00008`, `8.721 d: 0.00008`, `12.000 d: 0.00008`, `9.073 d: 0.00008`, `12.678 d: 0.00008`).
+-
+-### 1.3 Sensitivity to Detrending, Period Range & Multi-Sector Observations
+-
+-Running high-resolution `astropy.timeseries.BoxLeastSquares.autopower` (`frequency_factor=5`) and varying detrending parameters on Sector 1 plus TESS **Sector 3** (`tess2018263035959-s0003-...-0123-s_lc.fits`, `20.28 d`) and **Sector 4** (`tess2018292075959-s0004-...-0124-s_lc.fits`, `25.37 d`) yields:
+-
+-| Experiment Configuration | Retained Cadences | Recovered Period (`d`) | Measured Depth (`ppm`) | BLS Power / SNR | Verdict |
+-| :--- | :---: | :---: | :---: | :---: | :--- |
+-| Sector 1 default (`savgol`, 48h, `default` mask) | `18,279` | `13.183676` | `650.9` | `0.00009` / SNR `5.37` | Spurious pairing with `BTJD 1340.09` transit |
+-| Sector 1 (`savgol`, **24h** window) | `18,279` | **`7.723017`** | `482.1` | `0.00008` / SNR `3.56` | `13.18 d` disappears |
+-| Sector 1 (**`running_median`**, 48h) | `18,279` | **`12.836242`** | `703.8` | `0.00008` / SNR `7.75` | Period shifts by `-0.35 d` |
+-| Sector 1 (**`none`** detrending) | `18,279` | **`6.897904`** | `804.9` | `0.00009` / SNR `6.83` | `13.18 d` disappears |
+-| Sector 1 (`savgol`, 48h, `hard` / `hardest` mask) | `18,279` | `13.183676` | `650.9` | `0.00009` / SNR `5.37` | Identical (`0` quality-flagged cadences in S1 stream) |
+-| Sector 1 high-res autopower `[0.5, 22.0] d` (`savgol` 48h) | `18,279` | **`14.9–22.0 d` plateau** (`15.83 d` power `0.000108`) | `2238.5` | `0.000108` (`13.14 d`: `0.000079`) | Single-transit plateau dominates; `13.18 d` is sub-dominant |
+-| **Sector 3** default EXO-SCAN BLS | `12,378` | **`8.026754`** | `1831.3` | `0.00024` / SNR `12.71` | Exact sub-harmonic `P_c / 2` of `TOI-700 c` (`16.0511 / 2`) |
+-| **Sector 4** default EXO-SCAN BLS | `14,431` | **`11.068436`** | `472.8` | `0.00005` / SNR `4.17` | Low-SNR noise peak (`c` unrecovered in single sector) |
+-| **Combined Sectors 1 + 3 + 4** high-res BLS `[1.0, 42.0] d` | `45,088` | **`16.049677`** | **`2843.7`** | **`0.000352`** (`13.40 d`: `0.000060`) | **Clean recovery of `TOI-700 c`** (`2 P_c = 32.11 d` rank #2, `13.18 d` vanishes) |
+-
+-### 1.4 Conclusion for Issue 1
+-
+-The `13.183676 d` period is **not** a confirmed TOI-700 planet, **not** an orbital harmonic, and **not** a real periodic astrophysical signal. It is a **single-sector boundary/aliasing artifact** caused by truncating BLS at `span * 0.48 = 13.3826 d`, forcing the single `TOI-700 c` transit (`BTJD 1340.0907`) to align with a random residual fluctuation (`BTJD 1326.9080`). Claiming it *"matches confirmed multi-planet system TOI-700"* is factually **incorrect** and is corrected in `INDEPENDENT_SCIENTIFIC_AUDIT.md`.
+-
+----
+-
+-## Issue 2: Fair 1D-CNN vs. BLS Tabular Model Comparison
+-
+-### 2.1 Star & KOI Intersection Audit (`splits.json`)
+-
+-Inspecting `exo-scan/ml/experiments/runs/latest/splits.json` compares the `30` unique stars (`32` KOIs) in `lightcurve_cnn_track.test` against all three partitions of `tabular_track` (`6,424` unique stars / `7,328` KOIs shared by `tabular_catalog_track` and `bls_photometric_track`):
+-
+-| Partition Comparison vs. CNN Test (`30` unique stars / `32` KOIs) | Overlapping Unique Stars | Share of 30 CNN Test Stars | Overlapping KOIs |
+-| :--- | :---: | :---: | :---: |
+-| `tabular_track.train` (`4,175` stars / `4,785` KOIs) | **`14`** | `46.7%` | **`15`** |
+-| `tabular_track.val` (`964` stars / `1,098` KOIs) | **`7`** | `23.3%` | **`8`** |
+-| **Combined Train + Val Contamination** | **`21`** | **`70.0%`** | **`23`** |
+-| `tabular_track.test` (strictly held-out, `1,285` stars / `1,445` KOIs) | **`9`** | `30.0%` | **`9`** |
+-
+-The `9` strictly disjoint CNN test stars (`4` positive, `5` negative) also held out from `tabular_track` are KICs `3446746, 4991208, 5342473, 5444392, 5473556, 6283224, 7663691, 9301506, 9896435`.
+-
+-### 2.2 Disambiguation of `xgboost_cohort` vs. Full-Track `bls_xgboost`
+-
+-Inspection of `evaluation_report.json` (`run_20261211T163019Z_s42`) resolves the naming confusion in `INDEPENDENT_SCIENTIFIC_AUDIT.md`:
+-
+-| Model & Training Scope | Training Partition | Evaluated Partition | PR-AUC | ROC-AUC | F1 | Contamination Status on 32 CNN Test Curves |
+-| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+-| **`cnn_1d`** | `cnn_splits.train` (`109` KOIs / `98` stars) | `cnn_splits.test` (`32` curves / `30` stars) | `0.6766` | `0.6980` | `0.6667` | **Clean** (`0` star overlap) |
+-| **`logistic_regression_cohort`** (9 BLS feat.) | `cnn_splits.train` (`109` KOIs / `98` stars) | `cnn_splits.test` (`32` curves / `30` stars) | `0.9737` | `0.9647` | `0.8421` | **Clean** (`0` star overlap; fair apples-to-apples cohort baseline) |
+-| **`xgboost_cohort`** (9 BLS feat.) | `cnn_splits.train` (`109` KOIs / `98` stars) | `cnn_splits.test` (`32` curves / `30` stars) | **`0.9496`** | **`0.9412`** | **`0.8125`** | **Clean** (`0` star overlap; fair apples-to-apples cohort baseline) |
+-| **Full-track `bls_xgboost`** (9 BLS feat.) | `tabular_splits.train` (`4,785` KOIs / `4,175` stars) | `tabular_splits.test` (`1,445` KOIs / `1,285` stars) | `0.9362` | `0.9674` | `0.8730` | **Clean** (`0` star overlap within `tabular_splits`) |
+-| **Full-track `bls_xgboost`** *(invalid eval on 32 CNN test curves)* | `tabular_splits.train` (`4,785` KOIs) | `cnn_splits.test` (`32` curves) | `1.0000` *(inflated)* | `1.0000` *(inflated)* | `0.9714` *(inflated)* | **CONTAMINATED** (`21/30` test stars seen during train/val) |
+-| **Full-track `bls_xgboost`** *(on remaining 9 clean stars)* | `tabular_splits.train` (`4,785` KOIs) | Non-overlapping subset (`N = 9` stars: `4` pos / `5` neg) | `1.0000` *(underpowered)* | `1.0000` *(underpowered)* | — | **Underpowered (`N=9`)** |
+-
+-### 2.3 Conclusion for Issue 2
+-
+-- **Mislabeling Error**: Line 21 of `INDEPENDENT_SCIENTIFIC_AUDIT.md` inaccurately referred to `xgboost_cohort` (`PR-AUC = 0.9496`, trained on `N=109` KOIs) as *"tabular BLS XGBoost"* (which elsewhere denotes full-track `bls_xgboost` trained on `N=4,785` KOIs).
+-- **Contamination Verdict**: Any direct comparison of full-track `bls_xgboost` on the `32` CNN test curves is **contaminated (`70%` star overlap in Train/Val)** and must **not** be made. The valid apples-to-apples comparison on identical `N=109` train / `N=22` val / `N=32` test stars is `cnn_1d` (`PR-AUC = 0.6766`) vs. **`xgboost_cohort`** (`PR-AUC = 0.9496`) and **`logistic_regression_cohort`** (`PR-AUC = 0.9737`). Even under strict clean cohort matching, tabular physical features substantially outperform the 1D-CNN, though both `N=32` test metrics carry wide small-sample variance (`CNN 95% CI [0.5408, 0.9014]`).
+-
+----
+-
+-## Issue 3: Evaluation Population & Generalization Limitations
+-
+-### 3.1 Exact NASA Archive Disposition Breakdown
+-
+-Querying live NASA Exoplanet Archive `cumulative` (`select koi_disposition, count(*) as n from cumulative group by koi_disposition`) on `2026-12-11` returns:
+-
+-| `koi_disposition` | Total in `cumulative` | Share of `cumulative` (`N=9,564`) | Dropped (Non-Finite Ephemerides) | Included in Clean Supervised Dataset |
+-| :--- | :---: | :---: | :---: | :---: |
+-| **`CONFIRMED`** | `2,748` | `28.73%` | `2` | **`2,746`** (`y = 1`, `37.47%` of clean set) |
+-| **`FALSE POSITIVE`** | `4,839` | `50.60%` | `257` | **`4,582`** (`y = 0`, `62.53%` of clean set) |
+-| **`CANDIDATE`** | **`1,977`** | `20.67%` | *(Excluded by policy)* | **`0`** |
+-| **Total** | **`9,564`** | `100.00%` | `259` incomplete + `1,977` `CANDIDATE` | **`7,328`** (`6,424` unique stars) |
+-
+-*(Note: Line 133 of `INDEPENDENT_SCIENTIFIC_AUDIT.md` previously cited `2,284` excluded `CANDIDATE`s; live NASA `cumulative` contains `1,977` `CANDIDATE`s as verified on `2026-12-11`.)*
+-
+-### 3.2 Methodological Generalization Boundaries
+-
+-1. **Exclusion of `1,977` Ambiguous/Unvetted `CANDIDATE`s**: Supervised training and test benchmarks evaluate solely on resolved KOIs (`CONFIRMED` vs `FALSE POSITIVE`). Ambiguous signals lacking conclusive spectroscopic or follow-up vetting are never scored in the benchmark, meaning test PR-AUC (`0.9362`) reflects separation between historically resolved classes rather than borderline unresolved discoveries.
+-2. **Confirmation & Follow-Up Selection Bias**: `CONFIRMED` KOIs over-represent brighter stars, higher-SNR transits, multi-planet systems (statistical multiplicity validation), and targets prioritized by RV/AO follow-up campaigns—while fainter or single-transit candidates often remain `CANDIDATE` or fail confirmation.
+-3. **Class Prevalence Mismatch (`37.47%` vs. Real Surveys)**: The clean KOI evaluation split has `37.47%` positives (`36.68%` in Test). In an untargeted blind transit search across raw stellar light curves (or unvetted TESS Sectors), true transiting planets represent a tiny minority (`~0.5%–5%` depending on stellar sample and threshold). Because Precision and PR-AUC shift sharply under extreme class imbalance (`PPV = TP / (TP + FP)` drops as negatives outnumber positives `20:1–100:1`), test Precision (`0.8195`) and calibrated probabilities do **not** transfer directly as physical discovery probabilities (`is_calibrated_probability: false`).
+-4. **Domain Shift Across Missions (`Kepler` $\to$ `TESS`)**: Zero-shot evaluation on `2,712` non-Kepler TOIs confirms real degradation (`BLS XGBoost` `PR-AUC: 0.9362 -> 0.7184`, `ECE: 0.0279 -> 0.1518`) driven by shorter `~27 d` TESS sectors, larger `21"/pixel` PSF blending, brighter target populations, and single-transit `KP` contamination.
+diff --git a/FINAL_ENGINEERING_REPORT.md b/FINAL_ENGINEERING_REPORT.md
+deleted file mode 100644
+index 481a8e1..0000000
+--- a/FINAL_ENGINEERING_REPORT.md
++++ /dev/null
+@@ -1,166 +0,0 @@
+-# EXO-SCAN Final Engineering Audit & Scientific Remediation Report
+-
+-**Date of Completion**: 2026-12-10  
+-**Audit & Engineering Lead**: Senior Software Architect, Scientific Python Engineer & Computational Astrophysics Researcher  
+-**Status**: Formally Verified, Scientifically Remediated, Fully Trained, and Production-Ready  
+-**Reference Run ID**: `run_20261210T185652Z_s42` (Benchmark Seed: `42`)
+-
+----
+-
+-## Executive Summary
+-
+-This report concludes the comprehensive technical refactoring, scientific remediation, and autonomous model training engagement for **EXO-SCAN**. 
+-
+-Prior to this engagement, the repository suffered from severe architectural decoupling, data leakage across host stars, unhandled mission cadence disparities between Kepler and TESS, synthetic Nyquist ringing artifacts in light-curve odd/even differencing, and uncalibrated model outputs conflated with physical planet probabilities.
+-
+-Through systematic execution across eight engineering phases, the system has been transformed into a production-grade astrophysics workbench:
+-1. **Core Astronomy Pipeline**: Remediated with physical time window detrending (`detrend_window_hours`), cadence-aware scaling (29.4-min to 2-min), dynamic 6.5-hr CDPP estimation, multi-quarter FITS stitching, and sparse-bin odd/even difference interpolation.
+-2. **Autonomous Machine Learning**: Trained from scratch on the full curated Kepler KOI catalog ($N=7,328$ KOIs across $6,424$ host stars) using strict host-star grouped splitting (zero leakage). Implemented both standard and pure-Python dual runtimes for Logistic Regression, Random Forest, XGBoost (C++ `.ubj`), and a 3-channel 1D-CNN (PyTorch `.pt`).
+-3. **Cross-Mission Generalization**: Evaluated zero-shot on an independent cohort of $2,712$ TESS Objects of Interest (TOIs) with $107$ Kepler spatial overlap stars excluded, proving that the 9-feature BLS Photometric Track eliminates catalog-leakage collapse and achieves a zero-shot ROC-AUC of **0.8046** on confirmed TESS planets.
+-4. **Full-Stack Systems Engineering**: Architected a persistent `.venv` FastAPI worker daemon supervised by Node.js (`server.ts`) on port 3000, supporting non-blocking async detection jobs with 4-stage progress reporting (15% -> 50% -> 82% -> 100%), robust JSON serialization, and full PostgreSQL Alembic migrations.
+-5. **Rigorous Verification**: Validated with 26/26 passing unit tests, live NASA archive HTTPS integration tests (Kepler-10 and TIC 150428135 / TESS), an automated HTTP full-stack end-to-end integration test (`test_full_pipeline.mjs`), and a bit-exact seed 42 reproduction audit.
+-
+----
+-
+-## Phase 1 & 2: Architectural Audit & Codebase Organization
+-
+-### 1. Preservation of Historical Evidence
+-Legacy model artifacts and reports produced during earlier exploratory audits were cataloged and relocated to:
+-- `exo-scan/ml/experiments/runs/archive_pre_refactor_20261210/`
+-- `exo-scan/ml/models/artifacts/archive_pre_refactor_20261210/`
+-No historical experiment data or evidence was deleted or overwritten.
+-
+-### 2. Dependency Pinning & Isolation
+-To prevent runtime configuration drift, all scientific dependencies were resolved and pinned in `exo-scan/requirements-lock.txt` and `exo-scan/backend/pyproject.toml`. The active environment runs Python 3.11 with NumPy 2.4.6, SciPy 1.17.1, Scikit-Learn 1.9.1, XGBoost 2.1.4, PyTorch 2.15.0+cpu, and Astropy 7.2.4.
+-
+-### 3. Dual Runtime Architecture
+-All models support both industry-standard accelerated backends and embedded, zero-dependency pure-Python mathematical fallbacks. Save/load parity testing verified that reloaded models yield bit-exact inferences (`max_abs_diff` $\le 2.22 \times 10^{-16}$).
+-
+----
+-
+-## Phase 3 & 4: Astronomical Pipeline Remediation
+-
+-### 1. Cadence-Aware Detrending (`operations.py`, `pipeline.py`)
+-- **Problem Identified**: The legacy pipeline applied a static window filter of 101 cadences. On 29.4-minute Kepler data, this corresponded to $\approx 49.5\text{ hours}$ (reasonable continuum filtering). However, on 2-minute TESS data, 101 cadences equaled only $\approx 3.37\text{ hours}$, which is shorter than many transit durations, severely attenuating planetary signals (e.g., WASP-18b transit depth collapsed from $10,130\text{ ppm}$ to $1,188\text{ ppm}$).
+-- **Remediation**: Added `detrend_window_hours` (default 48.0h) and dynamic cadence scaling (`compute_effective_window_cadences`). The filter window automatically expands to $\approx 1,440$ cadences for 2-minute TESS observations, cleanly preserving deep transit profiles.
+-
+-### 2. Dynamic 6.5-Hour CDPP Formulation
+-- **Remediation**: CDPP was refactored to compute the exact number of observations within a 6.5-hour transit window ($N_{6.5} = \lfloor 6.5 / \Delta t_{\text{median}} \rfloor$) rather than hardcoding long-cadence multipliers.
+-
+-### 3. Channel 2 (`odd_even_diff`) Sparse-Bin Interpolation
+-- **Problem Identified**: When folding light curves with sparse transit counts, unpopulated bins in either the odd or even fold resulted in undefined subtractions or normalized jumps to $\pm 1.0$, creating false positive eclipsing binary signatures in planetary transits.
+-- **Remediation**: Implemented adjacent linear interpolation across empty odd/even bins, zero-clamping for mutually unpopulated regions, and a $0.35$ dampening attenuation for single-parity bins.
+-
+----
+-
+-## Phase 5: Machine Learning Framework & Autonomous Training
+-
+-### 1. Zero-Leakage Star-Grouped Splitting
+-To eliminate the data leakage common in literature (where multi-planet systems allow models to memorize host star parameters), candidates were partitioned using stratified host-star grouped splitting (`kepid`):
+-- **Cohort**: 7,328 KOIs across 6,424 host stars (`31042d17e59d8cd9a130aa4e57a913a480216dec6b189e4d620a3ff427379e1d`).
+-- **Partitions**:
+-  - Train: 4,785 KOIs (4,175 stars, 1,807 pos / 2,978 neg).
+-  - Validation: 1,098 KOIs (964 stars, 409 pos / 689 neg).
+-  - Test: 1,445 KOIs (1,285 stars, 530 pos / 915 neg).
+-- **Leakage Audit**: Exactly **0 host stars** are shared across any split.
+-
+-### 2. Dual-Track Formulation
+-- **Track 1 (`tabular_catalog_track`)**: 11 features providing historical parity against catalog vetting baselines.
+-- **Track 2 (`bls_photometric_track`)**: 9 shared physical observables strictly derived from blind light-curve BLS extraction:
+-  $$\mathbf{x}_{\text{BLS}} = [P, \tau, \delta, R_p/R_*, a/R_*, \text{duty\_cycle}, T_{\text{eff}}, \log g, R_*]$$
+-  Purges all catalog-level vetting leakages (`koi_model_snr`, `koi_impact`, `koi_kepmag`).
+-
+-### 3. Measured Training Results (`run_20261210T185652Z_s42`, Seed `42`)
+-
+-#### A. Kepler Tabular Benchmarks ($N_{\text{test}} = 1,445$ KOIs)
+-- **XGBoost (Catalog Track)**: Test PR-AUC **0.9618** [0.9495, 0.9741], ROC-AUC **0.9797**, F1 **0.9104**, Brier 0.0513, ECE 0.0249 -> Platt **0.0195**.
+-- **Random Forest (Catalog Track)**: Test PR-AUC **0.9441** [0.9266, 0.9598], ROC-AUC **0.9724**, F1 **0.8942**, Brier 0.0606, ECE 0.0302 -> Platt **0.0221**.
+-- **XGBoost (BLS Photometric Track)**: Test PR-AUC **0.9362** [0.9130, 0.9539], ROC-AUC **0.9674**, F1 **0.8730**, Brier 0.0698, ECE 0.0279 -> Platt **0.0186**.
+-- **Random Forest (BLS Photometric Track)**: Test PR-AUC **0.9288** [0.9072, 0.9466], ROC-AUC **0.9628**, F1 **0.8710**, Brier 0.0745, ECE 0.0342 -> Platt **0.0295**.
+-- **Logistic Regression (BLS Track)**: Test PR-AUC **0.8464** [0.8156, 0.8748], ROC-AUC **0.9277**, F1 **0.8188**, Brier 0.1064, ECE 0.0523 -> Platt **0.0275**.
+-
+-#### B. Kepler Lightcurve 1D-CNN ($N_{\text{test}} = 32$ FITS curves)
+-- **PyTorch Conv1D**: Test PR-AUC **0.6766** [0.5408, 0.9014], ROC-AUC **0.6980**, F1 **0.6667**, Brier 0.2652 -> Platt **0.2380**, ECE 0.3194 -> Platt **0.2294**.
+-
+-#### C. Cross-Mission Zero-Shot Generalization (Kepler $\to$ TESS, $N=2,712$ TOIs)
+-- **BLS XGBoost**: PR-AUC **0.7184**, ROC-AUC **0.7511**, F1 **0.7058** (CP-only vs FP+FA ROC-AUC: **0.8046**).
+-- **BLS Random Forest**: PR-AUC **0.7125**, ROC-AUC **0.7188**, F1 **0.6768** (CP-only vs FP+FA ROC-AUC: **0.7949**).
+-- **1D-CNN on TESS SPOC FITS ($N=22$)**: PR-AUC **0.7670** [0.5908, 0.9250], ROC-AUC **0.7000**, F1 **0.7333**.
+-
+----
+-
+-## Phase 6: Full-Stack Systems & Backend Engineering
+-
+-### 1. Persistent FastAPI Supervisor (`server.ts`)
+-- Spawns and supervises `uvicorn app.main:app` running in the Python virtual environment on an isolated dynamic port.
+-- Configured clean process teardown on `SIGTERM`, `SIGINT`, and `exit`, preventing runaway worker processes.
+-- Non-blocking loopback proxy routes handle all requests with granular timeouts and seamless fallback to `runBackendBridge`.
+-
+-### 2. Asynchronous Job Polling & Progress Reporting
+-- Long-running detection analysis runs asynchronously via `/api/detection/analyze` with job tracking via `/api/detection/jobs/:jobId`.
+-- Progress reports emit real milestone updates:
+-  - `15%`: Target identification & FITS acquisition.
+-  - `50%`: 9-stage photometric preprocessing & BLS search.
+-  - `82%`: Phase-folded view extraction & ML vetting classification.
+-  - `100%`: Analysis and consensus scoring complete.
+-
+-### 3. Pydantic v2 Exception Handling
+-- Integrated `fastapi.encoders.jsonable_encoder` into FastAPI exception handlers (`app.core.errors`), resolving an edge-case crash where `ValueError` instances inside Pydantic validation contexts caused internal HTTP 500 errors.
+-
+----
+-
+-## Phase 7: UI & Visualization Verification
+-
+-1. **Research Center**:
+-   - Renders interactive comparison tables contrasting the 11-feature Catalog Track against the 9-feature BLS Photometric Track.
+-   - Highlights Platt probability calibration gains (raw vs recalibrated ECE).
+-   - Displays comprehensive cross-mission zero-shot TESS benchmark results.
+-2. **AI Lab**:
+-   - Interactive track switcher allows users to toggle between Catalog and BLS Photometric models.
+-   - Displays Platt recalibrated probabilities alongside raw ranking scores and operating thresholds.
+-3. **Signal Analysis**:
+-   - Displays mission-aware badges (`S<sector>` for TESS vs `Q<quarter>` for Kepler).
+-   - Displays decision margin, Shannon entropy, and Random Forest ensemble agreement.
+-
+----
+-
+-## Phase 8: Verification & Validation Audit
+-
+-The entire system was subjected to rigorous end-to-end verification. All tests passed with zero failures:
+-
+-```
+-[EXO-SCAN] Running mocked unit tests (/app/applet/exo-scan/.venv/bin/python)...
+-Ran 26 tests in 11.229s — OK
+-
+-[EXO-SCAN] Running live NASA archive integration tests...
+-test_real_kepler10_full_detection_and_ml_workflow ... ok
+-test_real_kepler10_search_download_and_cache ... ok
+-test_real_tess_toi_search_download_and_domain_shift_inference ... ok
+-Ran 3 tests in 128.027s — OK
+-
+-[EXO-SCAN] Running full-stack HTTP end-to-end tests...
+-[E2E] 1. Checking /health on isolated server...
+-[E2E] 2. Searching NASA catalog for Kepler-10...
+-[E2E] 3. Fetching target profile & MAST observations...
+-[E2E] 4. Submitting asynchronous detection analysis (Download -> Preprocess -> BLS -> ML)...
+-[E2E] 5. Verifying /api/predictions with extracted observables & 1D-CNN views...
+-[E2E] 6. Verifying honest failure paths (invalid input, missing target, missing artifacts)...
+-[E2E] ALL END-TO-END WORKFLOW & FAILURE ASSERTIONS PASSED.
+-
+-[EXO-SCAN] Seed-42 Reproduction Audit...
+-dataset_manifest_match: True
+-tabular_catalog_track match: True
+-bls_photometric_track match: True
+-lightcurve_cnn_track match: True
+-cross_mission_tess_track match: True
+-```
+-
+-Frontend compilation and static analysis completed with zero errors (`tsc --noEmit`, Vite build succeeded).
+-
+----
+-
+-## Scientific Boundaries & Governance
+-
+-1. **Transit Triage Index**: ML scores are decision-ranking indexes, not posterior probabilities of exoplanet existence (`is_calibrated_probability: false`).
+-2. **Follow-Up Requirement**: Model classifications do not replace high-resolution adaptive optics imaging, radial velocity confirmation, or transit timing variation analysis.
+-3. **Cross-Mission Caution**: While the BLS Photometric Track maintains a zero-shot ROC-AUC of $0.8046$ on confirmed TESS planets, users must treat TESS predictions as exploratory triage due to pixel scale blending ($21''/\text{px}$) and short observation baselines ($\sim 27.4\text{d}$).
+diff --git a/INDEPENDENT_SCIENTIFIC_AUDIT.md b/INDEPENDENT_SCIENTIFIC_AUDIT.md
+deleted file mode 100644
+index c0ea11a..0000000
+--- a/INDEPENDENT_SCIENTIFIC_AUDIT.md
++++ /dev/null
+@@ -1,333 +0,0 @@
+-# EXO-SCAN — Independent Scientific Verification Audit
+-
+-**Auditor Persona**: Independent Senior Machine Learning Research Reviewer & Computational Astrophysicist  
+-**Audit Date**: 2026-12-10  
+-**Audit Target**: EXO-SCAN Computational Astrophysics & Transit Vetting Platform  
+-**Reference Run**: `run_20261210T185652Z_s42` (Seed: `42`, Timestamp: `2026-12-10T18:56:52Z`)  
+-**Scope**: Full verification of model implementations, data leakage, Kepler dataset integrity, 1D-CNN light-curve validity, cross-mission TESS generalization, metric reproduction, and live real-world NASA archive inference.
+-
+----
+-
+-## Executive Summary
+-
+-This independent scientific audit was conducted to verify whether EXO-SCAN's reported architecture, astronomical pipeline, machine learning models, and cross-mission generalization claims are scientifically valid, genuinely implemented, and reproducibly measured.
+-
+-### Key Audit Conclusions:
+-1. **Architectural & Pipeline Integrity [VERIFIED]**: The dual-track tabular framework, 9-stage photometric pipeline, cadence-aware detrending, and live NASA MAST/TAP acquisition are fully implemented and genuinely functional.
+-2. **Data Leakage & Star-Grouped Splitting [VERIFIED]**: There is **zero host star leakage** across Train ($4,785$ KOIs / $4,175$ stars), Validation ($1,098$ KOIs / $964$ stars), and Test ($1,445$ KOIs / $1,285$ stars). Preprocessing scaling and imputation parameters are fitted strictly on the training partition. All classification thresholds and Platt calibrators are fitted strictly on the validation partition.
+-3. **Independent Metric Reproduction [VERIFIED]**: Loading the saved artifacts in a fresh Python process and evaluating on the saved test partition reproduced all reported test metrics for both tabular tracks and the 1D-CNN bit-for-bit (e.g. BLS XGBoost Test PR-AUC $= 0.9362$, ROC-AUC $= 0.9674$, F1 $= 0.8730$, Brier $= 0.0698$, ECE $= 0.0279 \to$ Platt $0.0186$; maximum metric discrepancy $\Delta = 0.00 \times 10^0$).
+-4. **BLS Photometric Track Integrity [VERIFIED]**: The 9-feature BLS Photometric Track strictly utilizes blind light-curve measurements ($P, \tau, \delta, R_p/R_*, a/R_*, \text{duty\_cycle}$) and basic host star spectroscopy ($T_{\text{eff}}, \log g, R_*$), successfully purging catalog vetting leakages (`koi_model_snr`, `koi_impact`, `koi_kepmag`).
+-5. **Cross-Mission TESS Generalization [VERIFIED WITH DOMAIN SHIFT]**: On an independently constructed set of $2,712$ TESS Objects of Interest (TOIs) with $107$ Kepler spatial overlap stars excluded, zero-shot Kepler-trained BLS XGBoost achieves a PR-AUC of **0.7184** and ROC-AUC of **0.7511** (rising to **0.8046** when evaluated specifically on confirmed TESS planets).
+-6. **1D-CNN Performance & Limitations [CRITICAL ASSESSMENT]**: The 1D-CNN ($N_{\text{train}}=109, N_{\text{test}}=32$) achieves a modest Test PR-AUC of **0.6766** [95% CI: $0.5408, 0.9014$] and ROC-AUC of **0.6980**. On the exact same star-disjoint cohort ($N_{\text{train}}=109, N_{\text{test}}=32$), cohort-matched **`xgboost_cohort`** achieves PR-AUC **0.9496** and **`logistic_regression_cohort`** achieves **0.9737** (note: full-track `bls_xgboost` cannot be fairly compared on those 32 curves because 21 of the 30 CNN test stars overlap `tabular_track` Train/Validation). The 1D-CNN **does not provide superior or additional discriminative value** over tabular physical features at current sample sizes, though its phase-folded representations are technically sound and artifact-free.
+-7. **Real-World Live NASA Inference [VERIFIED WITH DIAGNOSTIC CAVEAT]**: Live queries against real NASA archives were verified for `Kepler-10` (KIC 11904151), `Kepler-8` (KIC 6922244), and `TIC 150428135` (TOI-700 / TESS), confirming end-to-end acquisition, preprocessing, BLS search, feature extraction, and saved-model inference without mock data. On `TIC 150428135` Sector 1 alone, single-sector period-ceiling truncation (`13.38 d`) causes blind BLS to return a spurious `13.183676 d` alias rather than `TOI-700 c` (`16.0511 d`), whereas stitching Sectors 1, 3, and 4 recovers `TOI-700 c` cleanly at `16.0497 d` (see `FINAL_DISCREPANCY_AUDIT.md`).
+-8. **Scientific Positioning [CRITICAL CLARIFICATION]**: Model predictions are empirical decision-ranking scores conditioned on resolved binary KOIs (`37.47%` confirmed base rate, `is_calibrated_probability: false`), **not** Bayesian posterior probabilities of exoplanet existence in blind transit surveys or confirmed exoplanet discoveries.
+-
+----
+-
+-## 1. Inspection of Model Implementations & Feature Pipelines
+-
+-Every model architecture was inspected directly from source code and compiled artifacts.
+-
+-### 1.1 Trained Model Inventory
+-
+-| Architecture Name | Model Class | Backend Implementation | Saved Artifact Location | Serialization Format | Input Representation |
+-| :--- | :--- | :--- | :--- | :--- | :--- |
+-| **`logistic_regression`** | `LogisticRegressionModel` (`ml.models.logistic_regression`) | Scikit-Learn (`LogisticRegression`) + Pure Python fallback | `exo-scan/ml/models/artifacts/latest/logistic_regression.json` | JSON + `.joblib` | 11 standardized catalog features |
+-| **`random_forest`** | `RandomForestModel` (`ml.models.random_forest`) | Scikit-Learn (`RandomForestClassifier`) + Fast iterative tree walker | `exo-scan/ml/models/artifacts/latest/random_forest.json` | JSON + `.joblib` | 11 unstandardized catalog features |
+-| **`xgboost`** | `XGBoostModel` (`ml.models.xgboost_model`) | XGBoost C++ Booster runtime | `exo-scan/ml/models/artifacts/latest/xgboost.json` / `.ubj` | JSON + Universal Binary JSON (`.ubj`) | 11 unstandardized catalog features |
+-| **`bls_logistic_regression`**| `LogisticRegressionModel` (`ml.models.logistic_regression`) | Scikit-Learn + Pure Python fallback | `exo-scan/ml/models/artifacts/latest/bls_logistic_regression.json`| JSON + `.joblib` | 9 standardized BLS features |
+-| **`bls_random_forest`** | `RandomForestModel` (`ml.models.random_forest`) | Scikit-Learn + Pure Python fallback | `exo-scan/ml/models/artifacts/latest/bls_random_forest.json` | JSON + `.joblib` | 9 unstandardized BLS features |
+-| **`bls_xgboost`** | `XGBoostModel` (`ml.models.xgboost_model`) | XGBoost C++ Booster runtime | `exo-scan/ml/models/artifacts/latest/bls_xgboost.json` / `.ubj`| JSON + `.ubj` | 9 unstandardized BLS features |
+-| **`cnn_1d`** | `OneDCNNModel` (`ml.models.cnn_1d`) | PyTorch (`torch.nn.Module`) + Pure Python tensor fallback | `exo-scan/ml/models/artifacts/latest/cnn_1d.json` / `cnn_1d.pt` | PyTorch State Dict (`.pt`) + JSON | $\mathbb{R}^{3 \times 64}$ phase-folded flux channels |
+-
+-### 1.2 Feature Schema & Extraction Audit
+-
+-#### Track 1: Tabular Catalog Track (11 Features)
+-Ordered input feature vector:
+-$$\mathbf{x}_{\text{cat}} = [\text{koi\_period}, \text{koi\_duration}, \text{koi\_depth}, \text{koi\_model\_snr}, \text{koi\_impact}, \text{koi\_ror}, \text{koi\_dor}, \text{koi\_steff}, \text{koi\_slogg}, \text{koi\_srad}, \text{koi\_kepmag}]$$
+-
+-#### Track 2: BLS Photometric Track (9 Shared Features)
+-Ordered input feature vector:
+-$$\mathbf{x}_{\text{BLS}} = [\text{koi\_period}, \text{koi\_duration}, \text{koi\_depth}, \text{koi\_ror}, \text{koi\_dor}, \text{duty\_cycle}, \text{koi\_steff}, \text{koi\_slogg}, \text{koi\_srad}]$$
+-
+-#### Verification of Blind Light-Curve Extraction
+-Inspection of `_build_extracted_signal_features` in `exo-scan/backend/app/services/detection_service.py` confirms:
+-1. `koi_period` is derived from `transit_inspection.period_days` (highest peak in BLS periodogram).
+-2. `koi_duration` is derived from `transit_inspection.duration_hours` (BLS best-fit transit duration).
+-3. `koi_depth` is derived from `transit_inspection.depth_ppm` (BLS depth).
+-4. `koi_ror` ($R_p/R_*$) is computed dynamically as $\sqrt{\text{depth}_{\text{ppm}} / 10^6}$.
+-5. `duty_cycle` is computed dynamically as $(\tau / 24) / P$.
+-6. `koi_dor` ($a/R_*$) is derived dynamically via Kepler's Third Law using host star mass/radius or surface gravity $\log g$ and period.
+-7. `koi_impact` is explicitly hardcoded to `None` (imputed using training split median) because impact parameter $b$ cannot be determined from blind single-transit BLS without detailed limb-darkened MCMC modeling.
+-8. `koi_model_snr` and `koi_kepmag` are **excluded** from the BLS track feature schema (`BLS_PHOTOMETRIC_FEATURES`), preventing any leakage of Kepler-specific catalog vetting statistics.
+-
+----
+-
+-## 2. Comprehensive Data Leakage Audit
+-
+-A feature-by-feature and pipeline-stage leakage audit was conducted across all modules.
+-
+-### 2.1 Feature-by-Feature Leakage Assessment Matrix
+-
+-| Feature Name | Used in Catalog Track | Used in BLS Track | Astrophysical Meaning | Leakage Risk Level | Real-World Inference Availability | Leakage Assessment & Audit Finding |
+-| :--- | :---: | :---: | :--- | :---: | :--- | :--- |
+-| `koi_period` | Yes | Yes | Orbital period (days) | **None** | Directly derived via BLS search | **Clean.** Extracted blindly from photometric time series via periodogram peak. |
+-| `koi_duration` | Yes | Yes | Transit duration (hours) | **None** | Directly derived via BLS search | **Clean.** Extracted blindly from transit ingress-to-egress duration. |
+-| `koi_depth` | Yes | Yes | Transit depth (ppm) | **None** | Directly derived via BLS search | **Clean.** Extracted blindly from transit box depth. |
+-| `koi_ror` | Yes | Yes | Radius ratio ($R_p / R_*$) | **None** | Derived from $\sqrt{\text{depth} / 10^6}$ | **Clean.** Direct mathematical transformation of blind transit depth. |
+-| `koi_dor` | Yes | Yes | Semi-major axis ($a / R_*$) | **Low** | Derived via Kepler's 3rd Law | **Clean.** Calculated using $P$, $M_*$, and $R_*$ (or $\log g$). |
+-| `duty_cycle` | No | Yes | Transit fraction $(\tau/24)/P$ | **None** | Derived from $P$ and $\tau$ | **Clean.** Dimensionless ratio of duration to orbital period. |
+-| `koi_steff` | Yes | Yes | Effective stellar temperature (K) | **None** | Available from catalog/TIC | **Clean.** Pre-observation spectroscopic or photometric stellar property. |
+-| `koi_slogg` | Yes | Yes | Stellar surface gravity ($\log g$) | **None** | Available from catalog/TIC | **Clean.** Pre-observation spectroscopic stellar property. |
+-| `koi_srad` | Yes | Yes | Stellar radius ($R_\odot$) | **None** | Available from catalog/TIC | **Clean.** Pre-observation spectroscopic stellar property. |
+-| `koi_model_snr`| **Yes** | **NO** | Model Signal-to-Noise Ratio | **High** *(Kepler-specific)* | Unavailable for non-Kepler targets | **Audited.** Present in Track 1 for historical comparison. **Strictly purged from Track 2 (BLS track).** |
+-| `koi_impact` | **Yes** | **NO** | Impact parameter ($b$) | **Moderate** *(Post-MCMC)*| Unavailable from blind BLS | **Audited.** Excluded from Track 2. Hardcoded to `None` and imputed during live detection. |
+-| `koi_kepmag` | **Yes** | **NO** | Kepler-band magnitude | **High** *(Mission-specific)*| Meaningless for TESS ($T_{\text{mag}}$)| **Audited.** Excluded from Track 2. Prevents passband leakage across missions. |
+-| `koi_score` | **NO** | **NO** | NASA Robovetter disposition score | **CRITICAL LEAKAGE** | Post-vetting artifact | **Excluded.** Blocked by `EXCLUDED_LEAKAGE_COLUMNS`. |
+-| `koi_fpflag_*` | **NO** | **NO** | Robovetter diagnostic flags | **CRITICAL LEAKAGE** | Post-vetting artifact | **Excluded.** Blocked by `EXCLUDED_LEAKAGE_COLUMNS`. |
+-
+-### 2.2 Host-Star Grouped Splitting Audit
+-- In exoplanetary surveys, multiple transit candidates orbit the same host star (multi-planet systems). In the Kepler catalog, 7,328 KOIs originate from 6,424 unique host stars.
+-- If candidates are partitioned randomly (I.I.D.), candidates from the same star appear simultaneously in train and test sets, allowing models to memorize host star parameters ($T_{\text{eff}}, \log g, R_*$) rather than learning transit physics.
+-- **Audit Verification**:
+-  - `splits.json` confirms host-star grouped splitting on `kepid`.
+-  - Train Stars ($N=4,175$) $\cap$ Test Stars ($N=1,285$) $= \emptyset$ (**Zero Star Leakage**).
+-  - Train Stars ($N=4,175$) $\cap$ Validation Stars ($N=964$) $= \emptyset$ (**Zero Star Leakage**).
+-  - Validation Stars ($N=964$) $\cap$ Test Stars ($N=1,285$) $= \emptyset$ (**Zero Star Leakage**).
+-
+-### 2.3 Preprocessing Leakage Audit
+-- `TabularFeatureTransformer` computes feature medians, means, and standard deviations.
+-- **Audit Verification**: In `run_experiment.py` (lines 482 & 533), `TabularFeatureTransformer.fit()` is called **strictly on the training split records** (`tr_recs`). The test records are never seen during parameter fitting.
+-
+-### 2.4 Threshold Selection & Calibration Leakage Audit
+-- Classification threshold selection maximizing F1 (`select_threshold_on_validation`) is executed **strictly on the validation split** (`y_val, val_scores`).
+-- Logistic Platt calibration parameters (`fit_platt_calibrator`) are fitted **strictly on the validation split**.
+-- Test data is used strictly for final held-out metric evaluation.
+-
+----
+-
+-## 3. Audit of the Kepler Dataset Manifest
+-
+-### 3.1 Dataset Manifest Reproduction
+-
+-```json
+-{
+-  "kepler_koi_catalog": {
+-    "path": "/app/applet/exo-scan/data/ml/koi_catalog_cohort.json",
+-    "sha256": "31042d17e59d8cd9a130aa4e57a913a480216dec6b189e4d620a3ff427379e1d",
+-    "total_records": 7328,
+-    "unique_stars": 6424,
+-    "confirmed": 2746,
+-    "false_positive": 4582
+-  }
+-}
+-```
+-
+-### 3.2 Audit Findings & Discrepancy Resolution
+-- **Raw TAP Query Result**: The initial TAP query to `cumulative` returned $7,587$ rows ($2,748$ CONFIRMED, $4,839$ FALSE POSITIVE).
+-- **Completeness Filter**: `fetch_nasa_koi_catalog` (lines 94–100 in `nasa_koi_cohort.py`) discards records with missing or non-finite values in core ephemeris parameters (`period`, `time0bk`, `duration`, `depth`, `snr`).
+-- **Filtered Count**: Exactly $259$ records were dropped due to non-finite ephemeris measurements, leaving exactly **7,328 clean KOIs** across **6,424 unique host stars**.
+-- **Class Balance**:
+-  - `CONFIRMED` ($y=1$): $2,746$ ($37.47\%$).
+-  - `FALSE POSITIVE` ($y=0$): $4,582$ ($62.53\%$).
+-  - Unvetted candidates (`CANDIDATE`, $N=1,977$ out of $9,564$ total `cumulative` KOIs) are cleanly excluded from supervised training. Evaluated metrics reflect binary separation among resolved KOIs (`37.47%` positive prevalence) rather than blind unvetted survey prevalence (`<1–5%`).
+-- **Partition Distribution**:
+-  - **Train**: $4,785$ KOIs ($1,807$ positive, $2,978$ negative; $4,175$ unique stars).
+-  - **Validation**: $1,098$ KOIs ($409$ positive, $689$ negative; $964$ unique stars).
+-  - **Test**: $1,445$ KOIs ($530$ positive, $915$ negative; $1,285$ unique stars).
+-
+----
+-
+-## 4. Critical Audit of the 1D-CNN Light-Curve Model
+-
+-The deep learning light-curve classifier (`OneDCNNModel`) was audited for representation quality, data volume, and statistical significance.
+-
+-### 4.1 Cohort Structure & Split Integrity
+-- **Total Dataset**: $163$ phase-folded light-curve examples across $150$ unique host stars ($88$ confirmed, $75$ false positive).
+-  - Train: $109$ examples ($98$ unique stars; $60$ positive / $49$ negative).
+-  - Validation: $22$ examples ($22$ unique stars; $11$ positive / $11$ negative).
+-  - Test: $32$ examples ($30$ unique stars; $17$ positive / $15$ negative).
+-- **Split Overlap**: Exactly **0 host stars** cross between train, validation, and test splits. KIC 3239945 and KIC 9963524 have two candidates each, but both are cleanly confined to the test partition.
+-
+-### 4.2 Critical Findings on CNN Sufficiency & Value
+-
+-#### 1. Data Scarcity
+-Training a 2-layer convolutional network ($\sim 7,700$ parameters) on only $109$ training examples constitutes severe data constraint. The model cannot generalize robustly to subtle transit morphologies with this sample size.
+-
+-#### 2. Wide Uncertainty Bounds
+-On the 32-sample test split, the 95% bootstrap confidence interval on PR-AUC spans $[0.5408, 0.9014]$ ($\Delta = 0.3606$), reflecting high statistical variance.
+-
+-#### 3. Low Specificity & Precision
+-The test confusion matrix ($\text{TP}=14, \text{FP}=11, \text{TN}=4, \text{FN}=3$) reveals that 11 of 15 false positives were misclassified as planets, yielding a specificity of only $26.7\%$ ($4 / 15$) and precision of $56.0\%$.
+-
+-#### 4. Comparison with Cohort-Matched Tabular Models on the Identical Split
+-When trained strictly on `cnn_splits.train` ($N=109$) and evaluated on the exact same 32 test stars (`0` star overlap across cohort train/val/test; full-track `bls_xgboost` is excluded from this 32-curve comparison due to `21/30` star overlap with `tabular_track` Train/Val):
+-- **Logistic Regression (`logistic_regression_cohort`)**: PR-AUC $= \mathbf{0.9737}$, ROC-AUC $= \mathbf{0.9647}$, F1 $= \mathbf{0.8421}$.
+-- **XGBoost (`xgboost_cohort`)**: PR-AUC $= \mathbf{0.9496}$, ROC-AUC $= \mathbf{0.9412}$, F1 $= \mathbf{0.8125}$.
+-- **1D-CNN (PyTorch)**: PR-AUC $= \mathbf{0.6766}$, ROC-AUC $= \mathbf{0.6980}$, F1 $= \mathbf{0.6667}$.
+-
+-#### Scientific Verdict on CNN:
+-The 1D-CNN does **not** provide additional discriminative value over the tabular physical models at the current sample size ($N=163$). It serves as a proof-of-concept for phase-folded input representations, but should **not** be presented as a primary vetting classifier in academic publications without scaling the training cohort to $\ge 1,000$ stars.
+-
+----
+-
+-## 5. Kepler-to-TESS Cross-Mission Generalization Audit
+-
+-Evaluating Kepler-trained classifiers zero-shot on TESS observations tests out-of-distribution transfer under real observational domain shifts.
+-
+-### 5.1 TOI Ground Truth & Mapping
+-- Source: NASA Exoplanet Archive `toi` table.
+-- Label Mapping:
+-  - Positive ($y=1$): `CP` (Confirmed Planet, $N=813$) + `KP` (Known Planet, $N=499$).
+-  - Negative ($y=0$): `FP` (False Positive, $N=1,306$) + `FA` (False Alarm, $N=94$).
+-  - Unverified candidates (`PC`, `APC`) are excluded from scoring.
+-- Kepler Overlap Exclusion: $107$ targets falling within the Kepler field ($|\Delta \text{RA}| < 0.005^\circ \land |\Delta \text{Dec}| < 0.005^\circ$) were purged, leaving $2,712$ strictly independent TOIs.
+-
+-### 5.2 Quantitative Cross-Mission Metrics
+-
+-| Model | Evaluation Cohort | PR-AUC | ROC-AUC | F1 Score | Brier Score | ECE | Confusion Matrix |
+-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+-| **BLS Logistic Reg.** | Full TOI (CP+KP vs. FP+FA, $N=2,712$) | 0.6928 | 0.6996 | 0.5783 | 0.2416 | 0.1578 | TP: 681, FP: 362, TN: 1038, FN: 631 |
+-| **BLS Random Forest** | Full TOI (CP+KP vs. FP+FA, $N=2,712$) | 0.7125 | 0.7188 | 0.6768 | 0.2293 | 0.1203 | TP: 933, FP: 512, TN: 888, FN: 379 |
+-| **BLS XGBoost** | Full TOI (CP+KP vs. FP+FA, $N=2,712$) | **0.7184** | **0.7511** | **0.7058** | **0.2315** | **0.1518** | TP: 1033, FP: 582, TN: 818, FN: 279 |
+-| **BLS Logistic Reg.** | CP-Only vs. FP+FA ($N=2,213$) | 0.6996 | 0.7939 | 0.6510 | 0.2068 | 0.1584 | TP: 567, FP: 362, TN: 1038, FN: 246 |
+-| **BLS Random Forest** | CP-Only vs. FP+FA ($N=2,213$) | 0.7023 | 0.7949 | 0.6609 | 0.2060 | 0.1597 | TP: 654, FP: 512, TN: 888, FN: 159 |
+-| **BLS XGBoost** | CP-Only vs. FP+FA ($N=2,213$) | **0.6908** | **0.8046** | **0.6625** | **0.2269** | **0.1982** | TP: 691, FP: 582, TN: 818, FN: 122 |
+-| **1D-CNN (PyTorch)** | TESS SPOC FITS ($N=22$) | **0.7670** | **0.7000** | **0.7333** | 0.2468 | 0.2102 | TP: 11, FP: 7, TN: 3, FN: 1 |
+-
+-### 5.3 Explanation: CP-Only vs. Full Cohort (CP+KP)
+-Why does the zero-shot ROC-AUC increase from **0.7511** (CP+KP) to **0.8046** (CP-only)?
+-1. `CP` (Confirmed Planets) represents planets validated from TESS discoveries. They have high-quality TESS light curves, confirmed ephemerides, and transit depths cleanly matching planetary radii.
+-2. `KP` (Known Planets) represents planets discovered prior to TESS (e.g. ground-based surveys or earlier missions) that were re-observed. In TESS 27-day sectors, many long-period known planets exhibit single transits or suffer from high blending in TESS's wide 21 arcsec/pixel apertures, introducing scatter and reducing decision margin.
+-3. Evaluating strictly on confirmed TESS planets demonstrates that the model's physical discriminative ranking power is genuine and reaches **ROC-AUC > 0.80** zero-shot.
+-
+----
+-
+-## 6. Independent Reproduction of Evaluation Metrics
+-
+-To verify that reported numbers were not fabricated, all saved model artifacts and transformers were loaded in an isolated Python process and evaluated on the exact held-out test splits.
+-
+-### Side-by-Side Verification Table ($N_{\text{test}} = 1,445$)
+-
+-| Track & Model | Metric | Independently Reproduced | Reported in Run Report | Discrepancy ($\Delta$) | Verification Status |
+-| :--- | :--- | :---: | :---: | :---: | :---: |
+-| **Catalog Logistic Reg.** | PR-AUC | 0.7377 | 0.7377 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | 0.8652 | 0.8652 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | 0.7551 | 0.7551 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | 0.1494 | 0.1494 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0793 \to 0.0638$ | $0.0793 \to 0.0638$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **Catalog Random Forest** | PR-AUC | 0.9441 | 0.9441 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | 0.9724 | 0.9724 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | 0.8942 | 0.8942 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | 0.0606 | 0.0606 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0302 \to 0.0221$ | $0.0302 \to 0.0221$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **Catalog XGBoost** | PR-AUC | **0.9618** | **0.9618** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | **0.9797** | **0.9797** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | **0.9104** | **0.9104** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | **0.0513** | **0.0513** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0249 \to \mathbf{0.0195}$ | $0.0249 \to \mathbf{0.0195}$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **BLS Logistic Reg.** | PR-AUC | 0.8464 | 0.8464 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | 0.9277 | 0.9277 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | 0.8188 | 0.8188 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | 0.1064 | 0.1064 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0523 \to 0.0275$ | $0.0523 \to 0.0275$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **BLS Random Forest** | PR-AUC | 0.9288 | 0.9288 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | 0.9628 | 0.9628 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | 0.8710 | 0.8710 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | 0.0745 | 0.0745 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0342 \to 0.0295$ | $0.0342 \to 0.0295$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **BLS XGBoost** | PR-AUC | **0.9362** | **0.9362** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | **0.9674** | **0.9674** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | **0.8730** | **0.8730** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | **0.0698** | **0.0698** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE (Raw $\to$ Platt) | $0.0279 \to \mathbf{0.0186}$ | $0.0279 \to \mathbf{0.0186}$ | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| **1D-CNN (PyTorch)** | PR-AUC | **0.6766** | **0.6766** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ROC-AUC | **0.6980** | **0.6980** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | F1 Score | **0.6667** | **0.6667** | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | Brier Score | 0.2652 | 0.2652 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-| | ECE | 0.3194 | 0.3194 | $0.00 \times 10^0$ | **Bit-Exact Match** |
+-
+-**Conclusion**: All reported test metrics are 100% genuine and independently verified.
+-
+----
+-
+-## 7. Real Application End-to-End Live NASA Inference
+-
+-Live, unmocked pipeline runs were executed against real NASA archives for three distinct targets.
+-
+-### 7.1 Target 1: `Kepler-10` (KIC 11904151)
+-- **Source**: NASA MAST CAOM + Exoplanet Archive TAP.
+-- **Downloaded Product**: `kplr011904151-2009131105131_llc.fits` (Kepler Quarter 0, valid cadences: 472).
+-- **Photometry Reduction**: $476$ raw cadences $\to 469$ clean points. CDPP 6.5hr improved from $29.55\text{ ppm} \to 28.08\text{ ppm}$.
+-- **Blind BLS Search**:
+-  - Period: **$0.837085\text{ days}$** (matches confirmed Kepler-10b literature period $0.83749\text{d}$).
+-  - Depth: **$186.3\text{ ppm}$** ($R_p/R_* \approx 0.0136$, terrestrial planet).
+-  - Transit Duration: **$1.728\text{ hours}$**, SNR: **$21.3$**.
+-- **Model Inferences**:
+-  - Tabular Random Forest: Score $= 0.1566$, Label $=$ `FALSE_POSITIVE_LIKE`. (In single-quarter data spanning only 9.7 days without multi-quarter SNR accumulation, shallow terrestrial dips resemble noise fluctuations).
+-  - 1D-CNN: Score $= 0.2648$, Label $=$ `CONFIRMED_LIKE_SIGNAL` (above CNN threshold $0.1335$).
+-  - Consensus: `Models Agree: False` (accurately surfaces uncertainty between shallow transit morphology and single-quarter noise floor).
+-
+-### 7.2 Target 2: `Kepler-8` (KIC 6922244)
+-- **Source**: NASA MAST CAOM + Exoplanet Archive TAP.
+-- **Downloaded Product**: `kplr006922244-2009131105131_llc.fits` (valid cadences: 472).
+-- **Photometry Reduction**: $476$ raw cadences $\to 468$ clean points. CDPP 6.5hr: $356.40\text{ ppm} \to 353.78\text{ ppm}$.
+-- **Blind BLS Search**:
+-  - Period: **$3.517371\text{ days}$** (matches confirmed Kepler-8b literature period $3.5225\text{d}$).
+-  - Depth: **$8,460.16\text{ ppm}$** ($R_p/R_* \approx 0.0920$, Hot Jupiter).
+-  - Duration: **$2.808\text{ hours}$**, SNR: **$183.81$**.
+-- **Model Inferences**:
+-  - Tabular XGBoost: Score $= \mathbf{0.9053}$, Label $=$ `CONFIRMED_LIKE_SIGNAL`, Confidence Tier $=$ `high`.
+-  - 1D-CNN: Score $= \mathbf{0.6844}$, Label $=$ `CONFIRMED_LIKE_SIGNAL`, Confidence Tier $=$ `high`.
+-  - Consensus: `Models Agree: True`, Combined Score $= \mathbf{0.7949}$, Primary Label $=$ `CONFIRMED_LIKE_SIGNAL`.
+-
+-### 7.3 Target 3: `TIC 150428135` (TOI-700 / TESS)
+-- **Source**: NASA MAST CAOM + Exoplanet Archive TAP (`toi` and `pscomppars` tables).
+-- **Downloaded Product**: `tess2018206045859-s0001-0000000150428135-0120-s_lc.fits` (TESS Sector 1, 2-minute cadence, $20,076$ FITS rows).
+-- **Photometry Reduction**: $19,261$ finite raw cadences $\to 18,279$ clean retained points (serialized API chart preview downsampled to $2,500$ points) under cadence-aware 48-hour window detrending.
+-- **Blind Single-Sector BLS Search & Audit Correction**:
+-  - Period returned: **$13.183676\text{ days}$** (Depth: **$650.91\text{ ppm}$**, Duration: **$1.224\text{ hours}$**, SNR: **$5.37$**, BLS power: `$0.00009$`).
+-  - **Scientific Correction (`FINAL_DISCREPANCY_AUDIT.md`)**: `13.183676 d` does **not** correspond to any confirmed TOI-700 planet (`b = 9.9772 d`, `c = 16.0511 d`, `e = 27.8101 d`, `d = 37.4235 d`) nor any integer harmonic. Because EXO-SCAN's single-sector BLS grid caps at `span * 0.48 = 13.38263 d`, `TOI-700 c` (`16.0511 d`, which transits only once in Sector 1 at `BTJD 1340.0907`) lies outside the search domain; periodic BLS pairs that single transit with a noise residual near `BTJD 1326.9080`. Combining Sectors 1, 3, and 4 recovers `TOI-700 c` cleanly at `16.049677 d` (`depth = 2,843.7 ppm`, `power = 0.000352`) while power near `13.18 d` vanishes (`0.000060`).
+-- **Model Inferences** *(conditioned on the single-sector `13.183676 d` BLS candidate features)*:
+-  - Tabular XGBoost: Score $= \mathbf{0.9871}$, Label $=$ `CONFIRMED_LIKE_SIGNAL`, Confidence Tier $=$ `high` *(illustrating why candidate ranking scores reflect tabular transit-shape compatibility rather than ephemeris validity)*.
+-  - 1D-CNN: Score $= \mathbf{0.4911}$, Label $=$ `CONFIRMED_LIKE_SIGNAL`, Confidence Tier $=$ `high`.
+-  - Consensus: `Models Agree: True`, Combined Score $= \mathbf{0.7391}$, Primary Label $=$ `CONFIRMED_LIKE_SIGNAL`.
+-
+----
+-
+-## 8. Final Classification of Major Claims
+-
+-Every technical and scientific claim made in EXO-SCAN was audited against physical code, tests, and data:
+-
+-| # | Scientific / Technical Claim | Audit Classification | Evidence & Verification Path |
+-| :---: | :--- | :---: | :--- |
+-| **1** | Full Kepler labeled KOI archive ($N=7,328$ clean KOIs across $6,424$ stars) is used for training and testing. | **Independently Verified** | Verified via `nasa_koi_cohort.py` filtering. Checksum: `31042d17e59d8cd9a130aa4e57a913a480216dec6b189e4d620a3ff427379e1d`. |
+-| **2** | Star-grouped splitting prevents host-star data leakage across Train, Val, and Test. | **Independently Verified** | Verified via `splits.json`. Zero common host stars across splits. |
+-| **3** | Feature engineering and imputation are fit strictly on training data without leakage. | **Independently Verified** | Verified in `run_experiment.py:482,533` where `TabularFeatureTransformer.fit(tr_recs)` is called only on train. |
+-| **4** | Classification thresholds and Platt calibrators are selected strictly on validation data. | **Independently Verified** | Verified in `run_experiment.py:119,131` where `select_threshold_on_validation` and `fit_platt_calibrator` run on `y_val`. |
+-| **5** | BLS Photometric Track (9 features) purges catalog vetting leakages. | **Independently Verified** | Verified in `ml/data/labeling.py` and `app/services/detection_service.py`. Excludes `koi_model_snr`, `koi_impact`, `koi_kepmag`. |
+-| **6** | BLS XGBoost achieves Test PR-AUC of 0.9362 and ROC-AUC of 0.9674 on held-out Kepler KOIs. | **Independently Verified** | Verified by reloading saved artifacts in clean Python process. Reproduces `0.9362` and `0.9674` with $\Delta = 0.0$. |
+-| **7** | Platt recalibration improves Expected Calibration Error (ECE) on held-out test data. | **Independently Verified** | Verified: BLS XGBoost ECE drops from $0.0279 \to 0.0186$; 1D-CNN ECE drops from $0.3194 \to 0.2294$. |
+-| **8** | Cross-mission zero-shot generalization to TESS ($N=2,712$ TOIs) achieves ROC-AUC of 0.8046 on Confirmed Planets. | **Independently Verified** | Verified via `tess_toi_catalog.json` evaluation ($107$ Kepler overlaps excluded). CP-only ROC-AUC reproduces `0.8046`. |
+-| **9** | 1D-CNN provides superior or competitive performance to tabular models on light curves. | **INCORRECT** | Audited: 1D-CNN PR-AUC is **0.6766** vs cohort-matched `xgboost_cohort` **0.9496** (`logistic_regression_cohort` **0.9737**) on the same 32 star-disjoint test curves. CNN underperforms tabular models due to small training sample ($N=109$). |
+-| **10** | Live NASA MAST/TAP acquisition, preprocessing, BLS search, and inference execute without mock fallbacks. | **Independently Verified** | Verified on live archive downloads for `Kepler-10`, `Kepler-8`, and `TIC 150428135`. |
+-| **11** | Model outputs represent physical posterior probabilities of confirmed exoplanets. | **INCORRECT** | Model outputs are empirical candidate ranking indices (`is_calibrated_probability: false`), requiring follow-up validation. |
+-
+----
+-
+-## 9. Academic & University Application Guidance
+-
+-For students, researchers, or engineers citing EXO-SCAN in academic papers, conference submissions, or university application portfolios:
+-
+-### Strongly Supported & Safe Claims to Make:
+-- "Engineered an end-to-end computational astrophysics pipeline that autonomously downloads, calibrates, and detrends NASA Kepler and TESS light curves, dynamically scaling detrending filters across observation cadences."
+-- "Formulated a zero-leakage, host-star grouped machine learning framework across 7,328 Kepler Objects of Interest, training gradient boosted trees (XGBoost) and random forests that achieve held-out PR-AUC of 0.9362 and ROC-AUC of 0.9674 using blind light-curve observables."
+-- "Conducted an out-of-distribution domain adaptation benchmark on 2,712 TESS Objects of Interest, demonstrating that removing catalog-specific vetting properties preserves zero-shot transfer performance (ROC-AUC 0.8046 on confirmed planets)."
+-- "Implemented Platt calibration diagnostics, showing measurable reduction in Expected Calibration Error (ECE from 0.0279 to 0.0186)."
+-- "Architected a dual-runtime production system supporting both accelerated C++/PyTorch libraries and embedded zero-dependency pure-Python mathematical fallbacks with bit-exact parity."
+-
+-### Claims That Must NOT Be Made (Scientifically Invalid):
+-- *Do not claim*: "The system autonomously discovers or confirms exoplanets." (Confirmation requires radial-velocity spectroscopy or transit timing variations).
+-- *Do not claim*: "The 1D-CNN outperforms tabular physical models." (Data proves the 1D-CNN achieves PR-AUC 0.6766 vs 0.9496 for cohort-matched `xgboost_cohort` on identical star-disjoint curves.)
+-- *Do not claim*: "Single-sector Sector 1 blind BLS on `TIC 150428135` (`13.1837 d`) recovered a confirmed TOI-700 planet." (`13.1837 d` is an aliasing artifact caused by single-sector window truncation; multi-sector stitching recovers `TOI-700 c` at `16.0497 d`.)
+-- *Do not claim*: "Model scores are probabilities of planet existence." (They are candidate triage ranking scores conditioned on the labeled KOI population).
+diff --git a/PROJECT_AUDIT.md b/PROJECT_AUDIT.md
+deleted file mode 100644
+index ff98ad5..0000000
+--- a/PROJECT_AUDIT.md
++++ /dev/null
+@@ -1,313 +0,0 @@
+-# EXO-SCAN — Post-Development Technical & Scientific Audit
+-
+-**Audit Mode:** Independent Read-Only Inspection & Verification (no repository source files were modified)  
+-**Environment Observed:** Linux container (`Node v22.23.5`, `Python 3.11.2`)  
+-**Python Scientific/Backend Stack Present:** **None** (`fastapi`, `uvicorn`, `pydantic`, `httpx`, `sqlalchemy`, `alembic`, `psycopg`, `numpy`, `scipy`, `astropy`, `lightkurve`, `scikit-learn`, `xgboost`, `torch`, `pyyaml` all failed `importlib.util.find_spec` with missing status). All observed Python executions ran under pure-Python standard-library fallbacks.
+-
+----
+-
+-## Executive Summary
+-
+-EXO-SCAN has a well-structured domain architecture for NASA Exoplanet Archive / MAST FITS acquisition, deterministic 9-stage light-curve preprocessing, and star-grouped ML evaluation scaffolding. **However, the system is currently non-functional end-to-end, has zero trained ML model artifacts on disk, contains critical serialization bugs that corrupt real library (`scikit-learn`, `xgboost`, `torch`) checkpoints, overrides blind BLS transit search with an unrelated companion planet period on confirmed multi-planet stars, relies on fake UI fallbacks for missing models, and ships two diverging web stacks with broken deployment configurations.**
+-
+-### Summary of Executed Verification Checks
+-
+-| Check / Command | Actual Outcome | Key Observation |
+-| :--- | :--- | :--- |
+-| `bash exo-scan/scripts/test.sh` | **PASS** (`24 tests in 19.346s OK`) | Uses mocked NASA HTTP payloads, temp directories, and in-memory `fastapi`/`pydantic` stubs in `test_fastapi_backend.py`. |
+-| `PYTHONPATH=exo-scan/backend:exo-scan RUN_INTEGRATION_TESTS=1 python3 -m unittest discover -s exo-scan/tests/integration -v` | **FAIL** (`2 tests, failures=1`, exit `1`) | `Kepler-10` MAST FITS download + cache hit passed (`59.5s`), but full detection/ML test failed at `test_nasa_live.py:121` (`'unavailable' != 'completed'`). |
+-| `node exo-scan/tests/e2e/test_full_pipeline.mjs` | **FAIL** (exit `1`) | `server.ts` booted and served `/health` (`200`), then aborted at `test_full_pipeline.mjs:71`: `ML artifacts must be trained and ready (false !== true)`. |
+-| `bash exo-scan/scripts/demo.sh` | **FAIL** (exit `1`) | Acquisition/preprocessing succeeded, then crashed at `demo.py:106` -> `ml_inference_service.py:269` (`MODEL_ARTIFACT_NOT_FOUND` for `random_forest`, `run_id='latest'`). |
+-| `PYTHONPATH=exo-scan/backend:exo-scan EXO_SCAN_DATA_DIR=exo-scan/data python3 -m app.backend_bridge health` | **DEGRADED 200 OK** | `database_connected: false`, `ml_artifacts_ready: false`, `available_models: []`. |
+-| Live `Kepler-10` probe (`PhotometricPreprocessor` + `detection_service`) | **PARTIAL FAIL** | Blind BLS recovered Kepler-10b (`P=0.83679 d`, `depth=139.69 ppm`, `snr=20.83`, `detected=True`), bit-identical across 2 runs. Catalog-seeded `planets[0]` selected `P=151.06 d` on a `9.7 d` Q0 FITS, yielding `depth=-4.21 ppm`, `snr=-0.26`, `signal_detected=False`. |
+-| `npm run lint` (root Vite/TS) | **PASS** | `tsc --noEmit` exited `0`. |
+-| `npm run build` (root Vite/TS) | **PASS** (`3.51s`) | Built SPA bundle (`dist/assets/plotly.min-BU_gkGmi.js` emitted at `4,636.88 kB` warning). |
+-| `bash exo-scan/scripts/lint.sh` | **PARTIAL / SKIPPED** (exit `0`) | `ruff` missing (fell back to `python3 -m compileall`); Next.js lint skipped because `exo-scan/frontend/node_modules` is absent. |
+-| `exo-scan/frontend` build / test | **NOT EXECUTED** | `exo-scan/frontend/node_modules/` does not exist; Next.js frontend was never compiled or tested in this environment. |
+-
+----
+-
+-## Audit Findings by Category
+-
+----
+-
+-## A. Fully implemented and verified
+-
+-### A.1 Live NASA Exoplanet Archive TAP & MAST CAOM FITS Acquisition with SHA-256 Caching
+-- **Exact File Path:** `/exo-scan/backend/app/acquisition/nasa_clients.py` (lines 34–583), `/exo-scan/backend/app/acquisition/service.py` (lines 62–293), `/exo-scan/backend/app/acquisition/fits_parser.py` (lines 172–348), `/exo-scan/backend/app/acquisition/cache.py`
+-- **Problem Description (Verified Scope):** Host-allowlisted HTTPS requests (`mast.stsci.edu`, `archive.stsci.edu`, `exoplanetarchive.ipac.caltech.edu`), retry/timeout deadlines (`HttpTransport`), real FITS header/BINTABLE IEEE-754 parsing via pure Python (`_parse_pure_python`), atomic `.fits.tmp` writes, SHA-256 checksums, and provenance sidecar registration.
+-- **Evidence:**
+-  - `test_acquisition_mocked.py` passed under `bash exo-scan/scripts/test.sh`.
+-  - Live integration test `test_real_kepler10_search_download_and_cache` in `/exo-scan/tests/integration/test_nasa_live.py` passed against live NASA TAP and MAST servers, downloading a real `Kepler-10` `_llc.fits` file (`kplr011904151-2009131105131_llc.fits`, `valid_cadences=472`) and verifying `cache_hit=True` on second fetch.
+-- **Recommended Fix:** None required for core Kepler long-cadence retrieval; note FITS array columns (`TFORM` repeat > 1 on multidimensional tables) are not supported in `_parse_pure_python` unless scalar BINTABLE columns are used.
+-- **Priority:** Info (Verified)
+-
+-### A.2 Deterministic 9-Stage Photometric Preprocessing & Pure-Python Blind BLS Transit Search
+-- **Exact File Path:** `/exo-scan/backend/app/preprocessing/operations.py` (lines 65–896), `/exo-scan/backend/app/preprocessing/pipeline.py`
+-- **Problem Description (Verified Scope):** Bitmask quality filtering, median/mean/ppm flux normalization, asymmetric MAD sigma-clipping with coherent-dip protection, gap-aware iterative Savitzky-Golay / running-median continuum detrending, CDPP 6.5-hr estimation, phase folding, odd/even transit comparison, and blind BLS grid search (`_bls_period_search_with_spectrum`) with config-hash determinism.
+-- **Evidence:**
+-  - `test_preprocessing_pipeline.py` passed under `bash exo-scan/scripts/test.sh`.
+-  - Live probe on downloaded `Kepler-10` Q0 FITS (`kplr011904151-2009131105131_llc.fits`) with `period_days=None, run_bls_search=True` produced `method="Box Least Squares (BLS) Search"`, `period_days=0.83679`, `duration_hours=2.5`, `depth_ppm=139.69`, `snr=20.83`, `signal_detected=True`, and bit-for-bit identical `processed_flux` across two consecutive runs (`config_hash="2195ed11e38bdb9b"`).
+-- **Recommended Fix:** None for core deterministic Kepler long-cadence execution (see Category `C` and `E` for TESS cadence mismatches and `detection_service.py` period override).
+-- **Priority:** Info (Verified)
+-
+-### A.3 Root React/Vite Frontend TypeScript Check & Production Bundle Build
+-- **Exact File Path:** `/package.json`, `/tsconfig.json`, `/vite.config.ts`, `/src/App.tsx`, `/src/components/**`
+-- **Problem Description (Verified Scope):** TypeScript compilation (`tsc --noEmit`) and Vite production bundling (`vite build`) compile cleanly without syntax or type errors.
+-- **Evidence:**
+-  - `npm run lint` (`tsc --noEmit`) exited `0`.
+-  - `npm run build` (`vite build`) completed in `3.51s` (producing `dist/assets/plotly.min-BU_gkGmi.js`, `4,636.88 kB`).
+-- **Recommended Fix:** Consider dynamic/route-based code splitting for `plotly.js-dist-min` to reduce initial bundle weight below `500 kB`.
+-- **Priority:** Info (Verified)
+-
+-### A.4 Host-Star Grouped Splitting & Catalog Leakage Exclusion Policy
+-- **Exact File Path:** `/exo-scan/ml/data/labeling.py`, `/exo-scan/ml/data/splitting.py`
+-- **Problem Description (Verified Scope):** Excludes `CANDIDATE` rows from supervised labels (`CONFIRMED -> 1`, `FALSE POSITIVE -> 0`), omits Kepler vetting flags/disposition scores (`koi_fpflag_*`, `koi_score`, `koi_pdisposition`) from `TABULAR_PHYSICAL_FEATURES`, and groups Train/Val/Test splits strictly by host `kepid` with zero star overlap.
+-- **Evidence:** Verified directly in `ml/data/labeling.py`, `ml/data/splitting.py`, and verified in `test_ml_framework.py` (`test_labeling_policy_and_leakage_exclusion`, `test_star_grouped_split_prevents_leakage`).
+-- **Recommended Fix:** None for grouping logic (see Category `C` for TAP query ordering bias and extracted vs. catalog feature drift).
+-- **Priority:** Info (Verified)
+-
+----
+-
+-## B. Implemented but not tested
+-
+-### B.1 Real FastAPI HTTP App, Pydantic Request Validation, Middleware & OpenAPI Routing
+-- **Exact File Path:** `/exo-scan/backend/app/main.py` (lines 45–113), `/exo-scan/backend/app/api/routes/*.py`, `/exo-scan/tests/unit/test_fastapi_backend.py` (lines 27–161)
+-- **Problem Description:** The unit test suite monkeypatches `sys.modules["fastapi"]` and `sys.modules["pydantic"]` with minimal custom stub classes (`_MiniRouter`, `_MiniFastAPI`, `_MiniBaseModel`) whenever `fastapi`/`pydantic` are absent (as in this environment). Therefore, FastAPI routing, `TestClient`, Pydantic field validators (`Literal`, regexes, bounds), CORS middleware, security headers middleware (`X-Frame-Options: DENY`), lifespan `warmup_models()`, and FastAPI exception handlers have never been executed or tested against the real frameworks.
+-- **Evidence:** `exo-scan/tests/unit/test_fastapi_backend.py:27-161` installs fake `fastapi` and `pydantic` modules before importing `app.*`; `fastapi`, `uvicorn`, and `pydantic` are all `MISSING` in `python3` in this environment.
+-- **Recommended Fix:** Install `/exo-scan/backend/requirements.txt` in CI and the runtime environment, remove mock framework shims from fast unit CI gates (or fail cleanly when core web dependencies are missing), and run real `fastapi.testclient.TestClient` integration tests over `app.main:app`.
+-- **Priority:** High
+-
+-### B.2 Third-Party Numerical & ML Library Code Paths (`numpy`, `scipy`, `astropy`, `lightkurve`, `scikit-learn`, `xgboost`, `torch`)
+-- **Exact File Path:** `/exo-scan/backend/app/acquisition/fits_parser.py` (lines 139–169), `/exo-scan/backend/app/preprocessing/operations.py` (lines 137–142, 655–681), `/exo-scan/ml/models/random_forest.py` (lines 86–104, 204–228), `/exo-scan/ml/models/xgboost_model.py` (lines 102–122, 213–217), `/exo-scan/ml/models/cnn_1d.py` (lines 75–120, 286–292), `/exo-scan/ml/models/logistic_regression.py`
+-- **Problem Description:** None of the third-party numerical or ML packages (`numpy`, `scipy`, `astropy`, `lightkurve`, `scikit-learn`, `xgboost`, `torch`) are installed in the runtime environment. All tests that passed ran exclusively on pure-Python fallback branches, masking fatal serialization bugs in the `scikit-learn`, `xgboost`, and `torch` branches (see Category `E.3`).
+-- **Evidence:** Container probe confirmed all 15 scientific/ML Python packages raise `ModuleNotFoundError`; `detect_scientific_engine()` returns `"python-stdlib"`.
+-- **Recommended Fix:** Install both `exo-scan/backend/requirements.txt` and `exo-scan/ml/requirements.txt` and add dual-backend parity unit tests (`fit -> save -> load -> predict_scores` in isolated clean instances).
+-- **Priority:** Critical
+-
+-### B.3 Secondary Next.js Frontend (`/exo-scan/frontend`) Build, Lint, and Runtime Verification
+-- **Exact File Path:** `/exo-scan/frontend/package.json`, `/exo-scan/frontend/src/app/**`, `/exo-scan/scripts/lint.sh`
+-- **Problem Description:** `/exo-scan/frontend/node_modules` does not exist. The Next.js TypeScript compilation, ESLint, Next production build, and live browser behavior against FastAPI have not been verified in this environment.
+-- **Evidence:** `bash exo-scan/scripts/lint.sh` printed `Skipping Next.js lint (node_modules not installed in exo-scan/frontend)`. Directory inspection confirmed absence of `/exo-scan/frontend/node_modules`.
+-- **Recommended Fix:** Run `npm ci && npm run lint && npm run build` inside `exo-scan/frontend`, or consolidate onto one canonical frontend stack (see Category `E.8`).
+-- **Priority:** High
+-
+-### B.4 PostgreSQL + SQLAlchemy ORM Schema & Alembic Migrations (`0001_initial_schema.py`)
+-- **Exact File Path:** `/exo-scan/backend/app/db/models.py` (lines 1–81), `/exo-scan/backend/app/db/session.py` (lines 1–53), `/exo-scan/backend/migrations/versions/0001_initial_schema.py`, `/exo-scan/backend/alembic.ini`
+-- **Problem Description:** PostgreSQL schema, engine helpers, and initial Alembic migration are implemented, but `sqlalchemy`, `alembic`, and `psycopg` are not installed, no Postgres database is running, and migrations have not been tested. Even if provisioned, no service reads or writes these ORM tables (see Category `D.3`).
+-- **Evidence:** `/health` returns `database_connected: false` (`session.py:43-52` catches `SQLALCHEMY_AVAILABLE == False` / exception); `grep` confirms `AstronomicalTarget` and `ObservationRecord` are never imported in `services/` or `api/routes/`.
+-- **Recommended Fix:** Either wire service-layer persistence to SQLAlchemy and test against PostgreSQL in CI, or remove unused ORM/Alembic steps from deployment configs so `preDeployCommand` does not fail on unconfigured deployments.
+-- **Priority:** High
+-
+-### B.5 Express Server Routes (`server.ts`) Direct Automated Test Coverage
+-- **Exact File Path:** `/server.ts` (lines 266–915), `/exo-scan/tests/e2e/test_full_pipeline.mjs`
+-- **Problem Description:** `exo-scan/tests/e2e/test_full_pipeline.mjs` aborted at line 71 on `/health` before testing `/api/targets/*`, `/api/lightcurves/*`, `/api/detection/analyze`, `/api/detection/jobs/:jobId`, `/api/candidates`, `/api/predictions`, `/api/acquisition/*`, or `/api/preprocessing/run`. No unit tests cover `server.ts` route validation, timeouts, or bridge error mapping.
+-- **Evidence:** `node exo-scan/tests/e2e/test_full_pipeline.mjs` exited at line 71 (`ML artifacts must be trained and ready`).
+-- **Recommended Fix:** Fix ML artifact provisioning and add API integration tests covering every Express proxy route in `server.ts`, including error cases (`400`, `404`, `422`, `504`).
+-- **Priority:** Medium
+-
+----
+-
+-## C. Implemented but not scientifically validated
+-
+-### C.1 Feature Extraction Mismatch Between Training (NASA Archive Fits) and Unseen Star Inference (`koi_impact = None`, `koi_slogg = None`)
+-- **Exact File Path:** `/exo-scan/backend/app/services/detection_service.py` (lines 66–106), `/exo-scan/research/ml_model_comparison_report.md` (lines 53–54, 78–79)
+-- **Problem Description:** Track A tabular models were trained using NASA Exoplanet Archive `cumulative` KOI fit parameters (`koi_ror`, `koi_dor`, `koi_impact`, `koi_slogg`, `koi_kepmag`). When running the live detection pipeline on raw photometry via `_build_extracted_signal_features()`, `koi_impact` is hardcoded to `None` (`detection_service.py:99`), and `koi_slogg`/`koi_kepmag` are `None` for any non-KOI star. Because Random Forest and XGBoost heavily depend on `koi_impact` (`0.1781` / `0.1740` importance) and `koi_dor`, unseen-target inference substitutes training-split medians (`koi_impact` median) instead of fitting impact parameter or limb-darkened ingress geometry—causing out-of-distribution drift and systematic score distortion between catalog KOIs and live BLS-extracted signals.
+-- **Evidence:** `/exo-scan/backend/app/services/detection_service.py:94-106` explicitly sets `"koi_impact": None`, and relies on `TabularFeatureTransformer` median imputation at `ml_inference_service.py:421-424`. No evaluation in `run_experiment.py` or `RESEARCH_RESULTS.md` measures accuracy using BLS-only extracted features on held-out targets.
+-- **Recommended Fix:** Either train/validate a BLS-only tabular model using solely self-consistent photometric + Gaia/TIC stellar observables extractable from raw light curves (`period`, `duration`, `depth`, `snr`, box-derived `R_p/R_*`, odd-even sigma, secondary eclipse depth, `T_eff`, `R_*`, `M_*`), or estimate transit `b` (`koi_impact`) via ingress/egress duration fitting before inference, and evaluate held-out test metrics on those exact runtime features.
+-- **Priority:** High
+-
+-### C.2 Extreme Selection Bias & Unordered Non-Deterministic NASA TAP Cohort Sampling
+-- **Exact File Path:** `/exo-scan/ml/data/nasa_koi_cohort.py` (lines 46–60, 115–131)
+-- **Problem Description:**
+-  1. `fetch_nasa_koi_catalog` executes `select top {limit_per_class * 2} ... from cumulative where koi_disposition in ('CONFIRMED','FALSE POSITIVE')` **without an `ORDER BY` clause**, returning an arbitrary archive row order (`66.8%` positive rate reported in `ml_model_comparison_report.md` vs. ~35.3% true Kepler KOI positive rate) and breaking reproducibility across fresh fetches (`--refresh-data`).
+-  2. `build_real_lightcurve_cnn_cohort` selects only high-SNR (`>= 12.0`), short-period (`0.6–12.0 d`) targets and downloads only **1 quarter (`max_files=1`)** per star (`nasa_koi_cohort.py:118,141`).
+-  3. Evaluated CNN cohort size is statistically tiny (`N=16` to `N=28` stars, `Test N=4` to `N=6`), yielding chance-level/worse performance (`Test PR-AUC = 0.4667 [0.3833, 0.8333]`, `ECE = 0.4156`, predicting `3` FP and `2` FN out of `6` test samples in `ml_model_comparison_report.md:64`).
+-- **Evidence:** `nasa_koi_cohort.py:47-54` lacks `ORDER BY kepoi_name`; `ml_model_comparison_report.md:19-30, 62-68` shows 66.9% tabular positive imbalance and `N=6` CNN test collapse. Additionally, `RESEARCH_RESULTS.md`, `MODEL_EVALUATION.md`, and `ml_model_comparison_report.md` already show contradictory cohort numbers from different undocumented ad-hoc runs (`N=593/28` vs. `N=495/16`).
+-- **Recommended Fix:** Add deterministic sorting (`ORDER BY kepoi_name`), match empirical class balance or stratified full-catalog download, commit/version exact cohort manifest checksums, stitch multi-quarter Kepler light curves (minimum 4+ quarters) for `N >= 1,000` stars before drawing CNN conclusions, and re-run a single canonical benchmark.
+-- **Priority:** High
+-
+-### C.3 CNN Phase-Binning Zero-Fill Ringing Artifact & Amplitude Blindness
+-- **Exact File Path:** `/exo-scan/ml/preprocessing/cnn_representations.py` (lines 90–109, 149–167)
+-- **Problem Description:** Empty phase bins in `_bin_phase_series()` are filled with `0.0` (lines 94–95). When single-quarter or longer-period stars leave empty odd or even phase bins inside `[-half_win, +half_win]`, `(o - e) / scale` produces artificial `±1.0` spike artifacts in `odd_even_diff`. Additionally, `_normalize_view()` scales every transit minimum independently to `~ -1.0` (lines 106–108), erasing absolute transit depth and making shallow planetary transits indistinguishable from deep grazing eclipsing binaries unless coupled with auxiliary physical scalars.
+-- **Evidence:** Code inspection of `cnn_representations.py:90-108, 156-166`.
+-- **Recommended Fix:** Replace missing-bin `0.0` fill with linear interpolation from neighboring populated bins plus an explicit phase-occupancy mask, and inject log-depth / stellar radius features into the CNN classification head.
+-- **Priority:** Medium
+-
+-### C.4 TESS Cross-Mission Exposure in UI Without Cross-Mission Training, Validation, or Cadence Adaptation
+-- **Exact File Path:** `/exo-scan/backend/app/preprocessing/models.py`, `/exo-scan/backend/app/services/detection_service.py` (lines 112–123), `/src/components/pages/SignalAnalysis.tsx`, `/exo-scan/ml/data/labeling.py`
+-- **Problem Description:** The UI (`SignalAnalysis.tsx`) and backend API allow selecting `mission="TESS"` and passing detected signals to Kepler-only KOI ML models (`random_forest`, `xgboost`, `logistic_regression`, `cnn_1d`). However:
+-  1. No TESS dataset (`TOI` catalog or validated cross-mission test set) was ever acquired or evaluated.
+-  2. Default `detrend_window_cadences=101` equals `~49.5 hr` for 29.4-min Kepler long cadence, but collapses to `~3.37 hr` on 2-min TESS cadences—crushing standard planetary transits.
+-  3. Default `cadence="long"` filters out TESS 2-minute `_lc.fits` (`exptime < 300s` is classified as `"short"` in `nasa_clients.py:574-582`).
+-  4. `_estimate_cdpp_ppm` hardcodes `bin_cadences=13` assuming 30-min cadences (`13 * 0.5h = 6.5h`), which corresponds to 26 minutes on TESS 2-min data.
+-- **Evidence:** `operations.py:529-554` (`bin_cadences=13`), `nasa_clients.py:578-582` (`exptime < 300 -> short`), `detection_service.py:122` (`detrend_window_cadences=101`).
+-- **Recommended Fix:** Enforce explicit mission-cadence window scaling in hours (e.g., `detrend_window_hours=36.0` -> compute cadences from `median_dt_days`), map TESS default cadence appropriately, block or clearly gate ML vetting classifiers from scoring non-Kepler targets until a cross-mission TESS TOI evaluation benchmark is built and validated.
+-- **Priority:** High
+-
+-### C.5 Uncalibrated Scores & Missing Held-Out Probability Calibration (Platt / Isotonic)
+-- **Exact File Path:** `/exo-scan/ml/experiments/run_experiment.py` (lines 71, 103, 144, 202), `/exo-scan/backend/app/services/ml_inference_service.py` (lines 441–456)
+-- **Problem Description:** Raw logistic margins, tree vote fractions, and CNN sigmoids trained with inverse class weights (`class_weight="balanced"`, `scale_pos_weight`) produce shifted, uncalibrated ranking scores (e.g., XGBoost threshold tuned on small Val split dropped to `0.1755`). No post-hoc calibration (Platt scaling or isotonic regression on held-out calibration folds) is implemented.
+-- **Evidence:** `ml_inference_service.py:524` sets `"is_calibrated_probability": False`; `ml_model_comparison_report.md:42` shows operating thresholds spanning `0.1755` to `0.8121`.
+-- **Recommended Fix:** Add validation-fold probability calibration (`CalibratedClassifierCV` / out-of-fold logistic/isotonic calibrator) if calibrated probability outputs are desired, and ensure threshold tuning uses stratified k-fold CV rather than a single small validation split.
+-- **Priority:** Medium
+-
+----
+-
+-## D. Not implemented
+-
+-### D.1 Trained Model Artifacts, Preprocessed ML Datasets, and Experiment Run Outputs on Disk
+-- **Exact File Path:** `/exo-scan/ml/models/artifacts/` *(missing)*, `/exo-scan/ml/experiments/runs/` *(missing)*, `/exo-scan/data/ml/` *(missing)*, `/.gitignore` (lines 18–22)
+-- **Problem Description:** Zero trained model files (`.json`, `.pt`, `.pkl`), zero fitted `tabular_transformer.json`, zero `evaluation_report.json` files, and zero cached ML cohort JSONs exist anywhere in the workspace. All documented artifact directories are explicitly ignored in `/.gitignore` lines 18–22 and are not generated during Docker build, Render deploy, or server startup.
+-- **Evidence:** Directory checks confirmed `/exo-scan/ml/models/artifacts`, `/exo-scan/ml/experiments/runs`, and `/exo-scan/data/ml` do not exist; `/health` reports `"ml_artifacts_ready": false, "available_models": []`; `demo.sh`, `test_full_pipeline.mjs`, and `test_nasa_live.py` all fail due to missing artifacts.
+-- **Recommended Fix:** Run the reproducible training pipeline after fixing serialization bugs (`Category E.3`), version/distribute vetted production artifacts (via release asset, build step, or object store—or remove `.gitignore` exclusion for the blessed baseline release bundle if intentional), and verify `/health` reports `ml_artifacts_ready: true`.
+-- **Priority:** Critical
+-
+-### D.2 TESS Cross-Mission Training / Evaluation Dataset & Adaptation Pipeline
+-- **Exact File Path:** `/exo-scan/ml/data/` *(Kepler KOI only)*, `/LIMITATIONS.md`, `/RESEARCH_RESULTS.md`
+-- **Problem Description:** Despite prompt and UI support for `TESS` targets, there is no `nasa_tess_cohort.py` (TOI catalog fetcher, TIC-grouped splitting, TESS SPOC/QLP cadence resampling, or crowding/contamination prior adaptation). Zero TESS stars have been evaluated.
+-- **Evidence:** Directory inspection of `/exo-scan/ml/data/` shows only `labeling.py`, `nasa_koi_cohort.py`, `splitting.py`.
+-- **Recommended Fix:** Implement a dedicated TESS TOI catalog + light-curve evaluation benchmark separated from Kepler KOIs, including cadence/baseline normalization before cross-mission inference.
+-- **Priority:** High
+-
+-### D.3 Active Database Persistence for Targets, Observations, Jobs, and Predictions
+-- **Exact File Path:** `/exo-scan/backend/app/db/models.py`, `/exo-scan/backend/app/services/*.py`, `/exo-scan/backend/app/core/jobs.py`
+-- **Problem Description:** Relational persistence in PostgreSQL is unimplemented in all runtime services (`target_service.py`, `lightcurve_service.py`, `detection_service.py`, `ml_inference_service.py`, `acquisition/service.py`). Every cache/provenance index and job record is stored ephemerally in local filesystem JSON (`data/raw/cache_index.json`, `data/processed/jobs/*.json`) or process memory (`_API_CACHE`, `server.ts` `detectionJobs` Map), which breaks across container restarts, horizontal scaling, and ephemeral hosting (e.g., Render free tier).
+-- **Evidence:** `grep` across `/exo-scan/backend/app/services` and `/exo-scan/backend/app/api` shows zero imports of `AstronomicalTarget`, `ObservationRecord`, or `get_db_session`. `/server.ts:225` keeps `detectionJobs` purely in an in-memory `Map`, unreachable across restarts.
+-- **Recommended Fix:** Wire target resolution caching, MAST observation provenance, and async job status persistence to PostgreSQL via `get_db_session()`, or formally drop PostgreSQL/Alembic from deployment specs if single-instance stateless cache is intended.
+-- **Priority:** High
+-
+-### D.4 Production Authentication / Rate Limiting / Multi-User Persistence
+-- **Exact File Path:** `/server.ts`, `/exo-scan/backend/app/main.py`
+-- **Problem Description:** Unauthenticated public HTTP callers can trigger outbound NASA TAP/MAST requests, disk downloads (up to 20 files/request via FastAPI), and CPU-heavy BLS/ML inference without rate limiting, concurrency quotas, or API authentication. (`POST /api/ml/run` in `server.ts:524` is gated only by `NODE_ENV === 'production'`, not authentication.)
+-- **Evidence:** Code review of `/server.ts` and `/exo-scan/backend/app/main.py` shows zero rate-limiting middleware or auth dependencies.
+-- **Recommended Fix:** Add per-IP rate limiting (e.g., SlowAPI / `express-rate-limit`), bounded concurrency semaphores for MAST downloads/BLS jobs, and remove or strictly admin-authenticate any training endpoints.
+-- **Priority:** Medium
+-
+----
+-
+-## E. Broken or requiring correction
+-
+-### E.1 Catalog-Seeded Planet Period Sabotages Confirmed-Target Detection (`Kepler-10b` Missed & Replaced with `151.06 d` Companion)
+-- **Exact File Path:** `/exo-scan/backend/app/services/detection_service.py` (lines 158–164, 265–279), `/exo-scan/backend/app/acquisition/nasa_clients.py` (lines 252–291)
+-- **Problem Description:** When `period_days is None` (default in detection UI & API), `run_detection_analysis` overwrites blind BLS by picking `target_res.planets[0].pl_orbper_days` from `pscomppars` (`ORDER BY` missing). On `Kepler-10`, `pscomppars` returned `Kepler-10 c` (`P = 151.06 d`) or longer-period planet first rather than `Kepler-10 b` (`P = 0.8375 d`). Passing `period_days=151.06` to a single ~9.7-day Q0 Kepler FITS file (`kplr011904151-2009131105131_llc.fits`) makes phase-folding span 6% of an orbit and fails to detect any transit (`depth_ppm = -4.21, snr = -0.26, signal_detected = False`). Worse, the integration test `test_real_kepler10_full_detection_and_ml_workflow` only asserted `ti["period_days"] > 0.1`, silently missing the fact that `signal_detected` was `False`!
+-- **Evidence:** Direct live execution in this audit against `Kepler-10` FITS (`kplr011904151-2009131105131_llc.fits`):
+-  - **Blind BLS (`period_days=None, run_bls_search=True`)**: `method="Box Least Squares (BLS) Search"`, `period_days=0.83679`, `depth_ppm=139.69`, `snr=20.83`, `signal_detected=True`.
+-  - **`run_detection_analysis("Kepler-10")` flow (picking `planets[0] = 151.06097 d`)**: `method="Known Period + Auto-Aligned Epoch"`, `period_days=151.06097`, `depth_ppm=-4.21`, `snr=-0.26`, `signal_detected=False`.
+-  - Additionally, line 271 arbitrarily picks `kois[0]` by alphabetical `kepoi_name` rather than matching the detected period (`period_days`).
+-- **Recommended Fix:** Never override `period_days=None` with `target_res.planets[0]`. Let BLS search find the strongest periodic signal present within `0.48 * time_span_days` of the loaded FITS data, and optionally expose known archive ephemerides only if their period is observable (`period_days <= 0.5 * time_span_days`) and explicitly selected by the user; match `koi_entry` by closest period to the detected transit rather than `kois[0]`.
+-- **Priority:** Critical
+-
+-### E.2 Live NASA Integration Test, E2E Pipeline Test, and Demo Script All Fail Immediately
+-- **Exact File Path:** `/exo-scan/tests/integration/test_nasa_live.py` (line 121), `/exo-scan/tests/e2e/test_full_pipeline.mjs` (line 71), `/exo-scan/scripts/demo.py` (line 106), `/exo-scan/backend/app/services/ml_inference_service.py` (lines 144–149, 268–273)
+-- **Problem Description:** All three end-to-end verification entrypoints fail because saved ML artifacts do not exist in `exo-scan/ml/models/artifacts/latest/`. Furthermore, `server.ts` blocks `POST /api/ml/run` in production and has no automatic artifact bootstrap path.
+-- **Evidence:** Exact failing runs in this audit:
+-  - `RUN_INTEGRATION_TESTS=1 python3 -m unittest discover -s exo-scan/tests/integration -v` -> `FAIL` (`AssertionError: 'unavailable' != 'completed'` at `test_nasa_live.py:121`).
+-  - `node exo-scan/tests/e2e/test_full_pipeline.mjs` -> `FAIL` (`AssertionError: ML artifacts must be trained and ready (false !== true)` at `test_full_pipeline.mjs:71`).
+-  - `bash exo-scan/scripts/demo.sh` -> `FAIL` (`ApiDomainError: Saved artifact for model='random_forest' (run_id='latest') was not found.` at `demo.py:106`).
+-- **Recommended Fix:** Fix serialization bugs (`E.3`), run `train_ml.sh`, persist or bootstrap verified artifacts, and verify `demo.sh`, `test_nasa_live.py`, and `test_full_pipeline.mjs` pass cleanly in CI.
+-- **Priority:** Critical
+-
+-### E.3 Fatal Serialization & Silent-Corruption Bugs When `scikit-learn`, `xgboost`, or `torch` Are Installed
+-- **Exact File Path:**
+-  - `/exo-scan/ml/models/random_forest.py` (lines 86–104, 203–294)
+-  - `/exo-scan/ml/models/xgboost_model.py` (lines 102–122, 212–258)
+-  - `/exo-scan/ml/models/cnn_1d.py` (lines 75–120, 285–408)
+-- **Problem Description:** When real ML libraries (`scikit-learn`, `xgboost`, `torch`) are installed (such as in `ml/requirements.txt` or production environments), `.fit()` trains library objects (`self._sk_model`, `self._xgb_model`, `self._torch_model`) and **never populates or syncs** the pure-Python weight fields (`self.trees`, `self.w1/b1/w2/b2/w_fc/b_fc`) used by `.save()` and `.load()`:
+-  1. **Random Forest (`random_forest.py:86-102, 211, 238, 265-294`)**: `.fit()` leaves `self.trees = []`; `.save()` writes `"num_trees": 0, "trees": []`; `.load()` leaves `_sk_model = None` and `trees = []` -> `predict_scores()` **crashes with `ZeroDivisionError`** (`sum(...) / n_trees`), while `predict_scores_with_uncertainty()` silently returns dummy `0.5` (`ensemble_std=0.0, n_estimators=0`).
+-  2. **XGBoost (`xgboost_model.py:102-120, 227-258`)**: `.fit()` leaves `self.trees = []`; `.save()` writes `"trees": []`; `.load()` leaves `_xgb_model = None` and `trees = []` -> `predict_scores()` silently predicts constant `sigmoid(0.0) = 0.5` for all inputs!
+-  3. **1D-CNN (`cnn_1d.py:75-118, 353-408`)**: `.fit()` trains `self._torch_model` and never copies `state_dict()` weights into `self.w1/b1/w2/b2/w_fc/b_fc`. `.save()` serializes the **untrained random initialization weights** from `__init__()`! `.load()` then serves completely random predictions in inference without raising any error! (Additionally, note in pure-Python `OneDCNNModel` vs `_Net`, `nn.Sequential` + `MaxPool1d(2)` + `AdaptiveAvgPool1d(1)` matches, so weights *could* be extracted cleanly.)
+-- **Evidence:** Verified line-by-line in `random_forest.py`, `xgboost_model.py`, and `cnn_1d.py`. Hidden from current unit tests solely because `sklearn`, `xgboost`, and `torch` are absent in this container.
+-- **Recommended Fix:** Either explicitly serialize/deserialize native library formats (or export `sklearn` CART / `xgb` booster / `torch` tensors directly into the JSON tree/weight schema upon `.fit()` and verify `abs(pred_before_save - pred_after_load) < 1e-6` in automated tests under both pure-Python and library backends).
+-- **Priority:** Critical
+-
+-### E.4 Fake UI Fallbacks Mask Missing ML Artifacts in Both Frontends
+-- **Exact File Path:** `/src/App.tsx` (lines 111–116), `/src/components/pages/AiLab.tsx` (lines 141–149), `/exo-scan/frontend/src/app/ai-lab/page.tsx` (lines 16–18, 54–58)
+-- **Problem Description:** When `/api/models` and `/api/experiments` return `404 MODELS_NOT_TRAINED` / `EXPERIMENT_NOT_FOUND`:
+-  - `src/App.tsx:114` catches and ignores errors (`.catch(() => { setModels([]); setMlReport(null); })`).
+-  - `src/components/pages/AiLab.tsx:141-148` then substitutes 4 **hardcoded fallback model buttons** with `ready_for_inference: true`, misleading users into believing models are trained and ready until submission fails.
+-  - `exo-scan/frontend/src/app/ai-lab/page.tsx:16-18, 54-58` similarly swallows fetch errors with `.catch(() => {})` and injects a hardcoded `<option value="random_forest">Random Forest</option>`.
+-- **Evidence:** Direct inspection of `src/App.tsx`, `src/components/pages/AiLab.tsx`, and `exo-scan/frontend/src/app/ai-lab/page.tsx`.
+-- **Recommended Fix:** Surface an explicit `ErrorBanner` / empty unavailable state when `/api/models` or `/api/experiments` returns `404` or an error, disable the scoring form when `models.length === 0`, and never synthesize fake `ready_for_inference: true` model cards.
+-- **Priority:** High
+-
+-### E.5 Broken Production Deployment Configs (`render.yaml`, `exo-scan/backend/Dockerfile`)
+-- **Exact File Path:** `/render.yaml` (lines 13–36), `/exo-scan/backend/Dockerfile` (lines 9–23)
+-- **Problem Description:**
+-  1. `/render.yaml:12,15,26-27` sets `rootDir: exo-scan`, `startCommand: cd backend && uvicorn ...`, and `EXO_SCAN_DATA_DIR: ./data`. After `cd backend`, `./data` resolves to `exo-scan/backend/data` instead of `exo-scan/data`, breaking `targets_seed.json`, raw cache, and processed outputs. Moreover, neither `buildCommand` nor `render.yaml` trains or ships ML artifacts (`ml_artifacts_ready` will be `false`), and `alembic upgrade head` runs even if DB/dependencies misalign.
+-  2. `/exo-scan/backend/Dockerfile:9-11` installs only `backend/requirements.txt` (omitting `ml/requirements.txt`, including `scipy`, `scikit-learn`, `xgboost`, `torch`, `pyyaml`). Like Render, it copies `/app/ml` without any trained `artifacts/` or `runs/` directories (`ml_artifacts_ready` defaults to `false`), and `CMD` crashes the container completely if `DATABASE_URL` is unset or temporarily unreachable during `alembic upgrade head`.
+-- **Evidence:** Direct inspection of `/render.yaml` and `/exo-scan/backend/Dockerfile`; checked `exo-scan/backend/app/config.py` relative `EXO_SCAN_DATA_DIR` resolution against `Path.cwd()`.
+-- **Recommended Fix:** Set `EXO_SCAN_DATA_DIR=/app/data` or `../data` consistently relative to `backend/`; install required ML inference dependencies (or align `requirements.txt` cleanly); copy/verify trained ML artifacts during Docker/Render image build; and guard startup DB migration if persistence is optional.
+-- **Priority:** Critical
+-
+-### E.6 Dual Diverging Web Architectures (`Express + CLI/Bridge + Vite` vs. `FastAPI + Next.js`) & Per-Request Subprocess Penalty
+-- **Exact File Path:** `/package.json`, `/server.ts` (lines 77–206, 281–877), `/src/lib/api.ts`, `/exo-scan/frontend/src/lib/api.ts`, `/exo-scan/frontend/src/app/{analysis,ai-lab,research}/page.tsx`, `/exo-scan/backend/app/main.py`
+-- **Problem Description:** The repository maintains two incompatible full-stack implementations simultaneously:
+-  1. **Process/Cache Architecture Flaw (`server.ts`)**: `server.ts` (`"start": "node server.ts"` in root `package.json`) does **not** proxy to `uvicorn`/FastAPI; instead every HTTP request spawns a brand-new `python3 -m app.cli` or `python3 -m app.backend_bridge` child process (`server.ts:78,109,127`). This invalidates FastAPI's in-process model warmup (`warmup_models()` runs nowhere), resets Python's `_API_CACHE` (`core/cache.py`) on every single request, forces cold Python + model JSON parsing on every prediction, and leaves in-memory `detectionJobs` unpersisted across restarts.
+-  2. **API Contract Divergence**: Express exposes `/api/acquisition/*` and `/api/preprocessing/run`, while FastAPI exposes `/api/v1/acquisition/*` and `/api/v1/preprocessing/run` (plus `/api/detection/*` and `/api/ml/*`).
+-  3. **Frontend Feature Divergence**: `/exo-scan/frontend/src/app/` (Next.js) is severely feature-stripped compared to `/src/components/pages/` (Vite): Next.js `/analysis/page.tsx` omits ML classification results, uncertainty metrics, signal inspector, and mission/cadence selectors; Next.js `/ai-lab/page.tsx` omits uncertainty metrics, `cnn_1d` light-curve channel submission, and feature-importance/PR charts; Next.js `/research/page.tsx` displays only two static summary paragraphs instead of full metrics tables and splits.
+-  4. **Default Divergence**: `server.ts:545` defaults `--max-lc-stars-per-class` to `14`, while `run_experiment.py:281` defaults to `16`.
+-- **Evidence:** Direct comparison of `/server.ts`, `/exo-scan/backend/app/main.py`, `/src/components/pages/{AiLab,SignalAnalysis,ResearchCenter}.tsx`, and `/exo-scan/frontend/src/app/{ai-lab,analysis,research}/page.tsx`.
+-- **Recommended Fix:** Designate a single authoritative runtime stack (either FastAPI + Next.js or FastAPI proxied by Express SPA, retiring per-request `python3` subprocess spawning in `server.ts`) and align API endpoints and frontend features.
+-- **Priority:** High
+-
+-### E.7 Training Script Ignores `baseline_config.yaml`, Leaves Unwired Modules, and Overwrites `runs/latest`
+-- **Exact File Path:** `/exo-scan/ml/experiments/baseline_config.yaml`, `/exo-scan/ml/experiments/run_experiment.py`, `/exo-scan/ml/preprocessing/lightcurve_prep.py`
+-- **Problem Description:**
+-  1. `ml/experiments/baseline_config.yaml` specifies `phase_bins_global: 201`, `phase_bins_local: 61`, `xgboost.n_estimators: 300`, `calibration_bins: 15`, and `pytorch_cnn1d.learning_rate: 0.001`, but `run_experiment.py` never reads YAML (`pyyaml` isn't even used), hardcoding `view_length=64`, `n_estimators=45`, `calibration_bins=8` (`evaluation/metrics.py` default), and `lr in (0.01, 0.02)`.
+-  2. `ml/preprocessing/lightcurve_prep.py` is dead code relative to both backend and ML pipelines (imported nowhere except its own unit test).
+-  3. Default `--run-id latest` overwrites prior artifacts in place without run-id aliasing or manifest locking.
+-- **Evidence:** `grep` confirms zero imports of `baseline_config.yaml` anywhere; `grep` of `lightcurve_prep` matches only `test_preprocessing_pipeline.py` (or unit tests).
+-- **Recommended Fix:** Load and record hyperparameter/preprocessing configs directly from `baseline_config.yaml` (or delete the stale YAML), archive immutable timestamped `run_id` directories with an explicit `latest` pointer/manifest, and remove unused duplicate preprocessing helpers.
+-- **Priority:** Medium
+-
+-### E.8 Security Header Conflict for Embedded Iframe Runtime & Missing Backend Testability
+-- **Exact File Path:** `/exo-scan/backend/app/main.py` (line 82), `/exo-scan/frontend/next.config.ts`
+-- **Problem Description:** Both FastAPI (`main.py:82`) and Next.js (`next.config.ts`) send `X-Frame-Options: DENY`, which blocks iframe embedding if deployed inside an iframe preview/container (while root `server.ts` omits it).
+-- **Evidence:** `exo-scan/backend/app/main.py:82` (`response.headers["X-Frame-Options"] = "DENY"`), plus `next.config.ts`.
+-- **Recommended Fix:** Make frame embedding policy configurable via environment/CSP `frame-ancestors` rather than unconditionally hardcoding `DENY` across environments that require iframe previews.
+-- **Priority:** Low
+-
+----
+-
+-## Final Audit Questions — Direct Evidence-Based Answers
+-
+-### 1. Has any ML model actually been trained?
+-**No.** In the current repository and container state, **zero ML models are trained**. While model architectures (`LogisticRegressionModel`, `RandomForestModel`, `XGBoostModel`, `OneDCNNModel`) and training scripts (`ml/experiments/run_experiment.py`) exist, no pre-trained weights are present on disk, all training artifacts are gitignored (`/.gitignore:18-22`), and neither the runtime `/health` probe (`ml_artifacts_ready: false, available_models: []`) nor `demo.sh` / `test_full_pipeline.mjs` can perform ML inference. Furthermore, the historical runs referenced in `RESEARCH_RESULTS.md`, `MODEL_EVALUATION.md`, and `ml_model_comparison_report.md` were generated strictly using pure-Python fallbacks, and the real `scikit-learn`/`xgboost`/`torch` `.fit()` code paths contain un-serialized weight bugs (`E.3`) that prevent saved checkpoints from matching trained models if those libraries are installed.
+-
+-### 2. Where are the trained model artifacts?
+-**Nowhere on disk.** The expected locations are:
+-- `/exo-scan/ml/models/artifacts/latest/logistic_regression.json` *(missing)*
+-- `/exo-scan/ml/models/artifacts/latest/random_forest.json` *(missing)*
+-- `/exo-scan/ml/models/artifacts/latest/xgboost.json` *(missing)*
+-- `/exo-scan/ml/models/artifacts/latest/cnn_1d.json` *(missing)*
+-- `/exo-scan/ml/models/artifacts/latest/tabular_transformer.json` *(missing)*
+-- `/exo-scan/ml/experiments/runs/latest/evaluation_report.json` *(missing)*
+-None of these directories (`exo-scan/ml/models/artifacts/`, `exo-scan/ml/experiments/runs/`, `exo-scan/data/ml/`) exist in the repository because they are excluded by `/.gitignore:18-22` and are not generated during setup, Docker build, or server startup.
+-
+-### 3. What real datasets were used?
+-- **Currently Active in Live Runtime:**
+-  - NASA Exoplanet Archive TAP tables (`keplernames`, `pscomppars`, `cumulative`) queried live via HTTPS.
+-  - NASA MAST CAOM `Kepler` `_llc.fits` light curves downloaded on demand (verified live on `Kepler-10` / `KIC 11904151`, `kplr011904151-2009131105131_llc.fits`), plus 5 starter identifiers in `/exo-scan/data/targets_seed.json`. Raw and processed cache directories (`/exo-scan/data/raw/`, `/exo-scan/data/processed/`) ship empty (`.gitkeep` only).
+-- **Documented in Historical Research Markdown (Artifacts Not Present on Disk):**
+-  - Historical reports cite subsets of the NASA Exoplanet Archive `cumulative` KOI table (`N=593` / `495` labeled `CONFIRMED` + `FALSE POSITIVE` KOIs) and `16`–`28` single-quarter Kepler MAST `_llc.fits` curves (`K=1` file per star).
+-  - **Unit tests (`test_ml_framework.py`, `test_acquisition_mocked.py`)** used **synthetic/mocked fixtures** (`_make_fixture_kois`, synthetic cosine/box dips, mocked JSON payloads).
+-  - **TESS dataset:** **None used.** Zero real TESS targets or TOI datasets have been acquired, trained on, or evaluated.
+-
+-### 4. Are the scientific results reproducible?
+-**Only partially, and the ML benchmark reports are currently NOT reproducible as-written:**
+-- **Photometric Pipeline (Reproducible):** Given a fixed cached FITS file and `PreprocessingConfig`, the 9-stage preprocessing and blind BLS search are deterministic (`reproducible_exact: True`, verified bit-identical `processed_flux` across repeat runs on live `Kepler-10` Q0 data).
+-- **ML Benchmarks (NOT Reproducible):**
+-  1. All experiment outputs, fitted transformers, and cached cohort JSONs (`data/ml/*.json`) are missing from the repository.
+-  2. `fetch_nasa_koi_catalog` (`ml/data/nasa_koi_cohort.py:47-54`) queries NASA TAP with `SELECT TOP ...` and **no `ORDER BY` clause**, so live archive refreshes are non-deterministic over time/rows and disagree across the repository's own historical reports (`N=593/28` in `ml_model_comparison_report.md` vs. `N=495/16` in `RESEARCH_RESULTS.md`).
+-  3. `run_experiment.py` ignores `baseline_config.yaml`.
+-  4. If `scikit-learn`, `xgboost`, or `torch` are installed as listed in `ml/requirements.txt`, serialized `.json` artifacts fail or silently corrupt inference weights (`E.3`).
+-  5. `detection_service.py:159-163` fails to reproduce Kepler-10b detection (`signal_detected=False`, `depth=-4.21 ppm`) when `target_res.planets[0]` picks `P=151.06 d` over blind BLS (`P=0.83679 d`).
+-
+-### 5. Is this project ready for public deployment?
+-**No — critical blockers prevent public deployment.** Specifically:
+-1. All end-to-end verification suites (`demo.sh`, `test_nasa_live.py`, `test_full_pipeline.mjs`) fail today because zero trained model artifacts exist on disk.
+-2. Installing production ML dependencies (`ml/requirements.txt`) triggers `ZeroDivisionError` / silent `0.5` or random-weight predictions across `RandomForestModel`, `XGBoostModel`, and `OneDCNNModel` upon save/reload.
+-3. Confirmed multi-planet detection breaks on `Kepler-10` due to the unguarded `target_res.planets[0]` period override over blind BLS.
+-4. `render.yaml` (`EXO_SCAN_DATA_DIR: ./data` inside `cd backend`) and `exo-scan/backend/Dockerfile` (missing ML packages, missing artifacts, unguarded `alembic upgrade head`) are misconfigured for out-of-the-box deployment.
+-5. Production architecture splits two incompatible web stacks (`server.ts` spawning Python CLI subprocesses per HTTP call vs. unverified FastAPI + untested Next.js frontend), leaves PostgreSQL ORM tables unwired, masks missing models with hardcoded UI buttons, and lacks public API rate limiting/auth.
+diff --git a/UX_IMPLEMENTATION_REPORT.md b/UX_IMPLEMENTATION_REPORT.md
+deleted file mode 100644
+index 0b0eba8..0000000
+--- a/UX_IMPLEMENTATION_REPORT.md
++++ /dev/null
+@@ -1,61 +0,0 @@
+-# EXO-SCAN UX & Visual Architecture Implementation Report
+-
+-**Date:** 2026-12-11  
+-**Scope:** End-to-end UX architecture, guided onboarding tour, interactive chart redesign, dual Light/Dark scientific observatory theme, and scientific honesty safeguards across the EXO-SCAN frontend workbench.
+-
+----
+-
+-## 1. Architectural & Navigation Consolidation
+-
+-The previous multi-tab navigation bar placed Target Explorer and Candidate Catalog apart, and separated Live Inference (`AI Lab`) from Benchmarks & Cross-Mission Testing (`Research Center`), without an onboarding entry point for new astronomers or ML engineers.
+-
+-EXO-SCAN now structures navigation into six concise, single-line top-level destinations inside `AppShell.tsx`:
+-
+-1. **`Welcome` (`#welcome`)**: Full-width landing showcase introducing EXO-SCAN's capabilities, interactive 6-stage NASA-to-ML workflow diagram, live held-out Kepler MAST sample inspector (`mlReport.lightcurve_cnn_track.sample_views`), and verified analytical boundaries.
+-2. **`Overview` (`#overview`)**: Live backend holdings telemetry, cached MAST FITS provenance table, active session activity feed, and direct launch buttons.
+-3. **`Targets` (`#targets` / legacy `#candidates`)**: Unified **`TargetSearchPage`** pairing the `Star & FITS Resolver` tab and the `KOI Candidate Table` tab alongside a crisp KOI disposition glossary (`CONFIRMED`, `FALSE POSITIVE`, `CANDIDATE`).
+-4. **`Analysis` (`#analysis`)**: Interactive 9-stage calibration sidebar + live Plotly WebGL light-curve canvas, BLS periodogram, phase-folded profile, before/after detrending comparison, and telemetry audit tables (plus a TESS single-sector period ceiling advisory).
+-5. **`Models` (`#evaluation` / legacy `#ai-lab`, `#research`)**: Unified **`ModelEvaluationPage`** combining three tabs:
+-   - `Live Target Vetting` (real inference execution against saved weights + uncertainty CI + Platt estimates + calibration caveat banner)
+-   - `Benchmarks & Calibration` (star-grouped split counts, cohort fairness warning from `FINAL_DISCREPANCY_AUDIT.md`, Precision-Recall curves, CNN convergence loss, and Platt Raw vs. Recalibrated ECE/Brier bar comparisons)
+-   - `Cross-Mission TESS` (zero-shot transfer metrics across 2,712 non-Kepler TOIs + Kepler-vs-TESS bar comparisons)
+-6. **`Docs` (`#docs`)**: `MethodologyDocsPage` documenting labeling boundaries (`7,328` labeled KOIs / `1,977` excluded `CANDIDATE` rows), `TOI-700 c` multi-sector BLS limits, prevalence base-rate caveats, reproducible training CLI, and official NASA/STScI attribution DOIs.
+-
+-Backward compatibility with all legacy hash URLs (`#overview`, `#targets`, `#candidates`, `#analysis`, `#ai-lab`, `#research`) is preserved in `App.tsx`.
+-
+----
+-
+-## 2. Guided Interactive Onboarding Tour
+-
+-Implemented in `src/components/onboarding/OnboardingTour.tsx`:
+-
+-- **First-Visit Persistence:** Auto-launches once for first-time visitors via `localStorage` key `exoscan_tour_completed_v1` and remains replayable anytime from **"Take a Tour"** in the header or **"Launch 9-Step Guided Tour"** on the Welcome view.
+-- **9 Educational Steps:** Progressively introduces: (1) Real NASA Archive Provenance, (2) Transit Photometry Dip Geometry, (3) Stellar Noise & Transit-Protected Detrending, (4) Box Least Squares Periodograms & Single-Sector Ceilings, (5) Phase-Folding & Eclipsing Binary Vetting, (6) Dual-Track Tabular + 1D-CNN Architecture, (7) Cohort Ranking Scores vs. True Probabilities, (8) Star-Grouped Splits & Cross-Mission TESS Shift, and (9) Recommended Starter Queries.
+-- **Accessibility & Ergonomics:** Full keyboard navigation (`ArrowLeft`, `ArrowRight`, `Escape`), explicit `Step X of 9` readout + visual progress bar, expandable technical astrophysics notes without cluttering plain-English copy, and direct stage jump links.
+-
+----
+-
+-## 3. Chart Readability & "What am I looking at?" Guides
+-
+-All scientific figures (`PlotlyLightCurveWithMarkers`, `PlotlyPeriodogram`, `PlotlyPhaseFold`, `PlotlyFeatureImportance`, `PlotlyBeforeAfter`, and `PlotlyMlCharts`) now render inside a standardized `ChartCard` frame (`src/components/ui/ChartCard.tsx`):
+-
+-- **`ResizeObserver` + Responsive Margins:** Plots resize cleanly across desktop, tablet, and sidebar toggles without text clipping or overflowing tick labels.
+-- **Expandable Interpretation Guides:** Each chart includes a `"What am I looking at?"` disclosure explaining plain-English meaning, how to read axes/markers, and clearly distinguishing raw spacecraft observations from algorithmic model fits.
+-- **Zero Fabricated Visualization Data:** Added calibration (Raw vs. Platt ECE/Brier) and cross-mission (Kepler vs. TESS PR-AUC) charts read strictly from real `evaluation_report.json` outputs.
+-
+----
+-
+-## 4. Dual Observatory Dark & Light Themes
+-
+-Implemented via `ThemeProvider` (`src/lib/theme.tsx`), Tailwind v4 `@custom-variant dark` (`src/index.css`), and pre-mount flicker prevention (`index.html`):
+-
+-- Persists user choice in `localStorage` under `exoscan_theme_v1` (default `'dark'`).
+-- Dynamically updates both HTML/CSS custom properties (`--exo-bg`, `--exo-surface`, `--exo-border`, `--exo-text`, `--exo-accent`) and every interactive Plotly chart palette (`paper_bgcolor`, `plot_bgcolor`, axes gridlines, marker/trace contrast).
+-- Honors `prefers-reduced-motion: reduce`, enforces tabular numerals (`font-mono-tabular`), preserves non-color glyphs (`●`, `◆`, `▲`), and keeps single-line controls uncluttered.
+-
+----
+-
+-## 5. Scientific & Quantitative Integrity Verification
+-
+-- Zero modifications were made to backend Python signal processing (`exo-scan/backend/app/preprocessing/`), ML model architectures, training splits (`splits.json`), hyperparameters (`baseline_config.yaml`), or saved model weights/reports (`latest/`).
+-- Every metric shown on the Welcome view, Model Evaluation tabs, and Methodology docs reflects audited `evaluation_report.json` measurements and verified `FINAL_DISCREPANCY_AUDIT.md` boundaries.
+diff --git a/metadata.json b/metadata.json
+deleted file mode 100644
+index 27081fa..0000000
+--- a/metadata.json
++++ /dev/null
+@@ -1,8 +0,0 @@
+-{
+-  "name": "Remix EXO-SCAN",
+-  "description": "Astronomical data acquisition and Kepler light-curve workbench powered by official NASA MAST and Exoplanet Archive datasets.",
+-  "requestFramePermissions": [],
+-  "majorCapabilities": [
+-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+-  ]
+-}
+\ No newline at end of file
